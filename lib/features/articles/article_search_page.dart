@@ -5,8 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme.dart';
 import '../auth/auth_providers.dart';
+import '../reader/article_reader_page.dart';
 import 'article_models.dart';
-import 'article_preview_page.dart';
 import 'article_providers.dart';
 
 /// 全文搜索页：支持本地 SQLite 标题/摘要/已缓存正文检索、关键词内联高亮与最近 10 条持久化搜索历史。
@@ -84,12 +84,23 @@ class _ArticleSearchPageState extends ConsumerState<ArticleSearchPage> {
     if (!mounted) {
       return;
     }
-    await Navigator.of(context).push(
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) =>
-            ArticlePreviewPage(item: result.item),
+        builder: (BuildContext context) => ArticleReaderPage(
+          articleId: result.item.id,
+          initialArticle: result.item.article,
+        ),
       ),
     );
+    if (!mounted) {
+      return;
+    }
+    unawaited(
+      ref.read(articleListControllerProvider.notifier).reloadFromLocal(),
+    );
+    if (_query.isNotEmpty) {
+      unawaited(_executeSearch(_query));
+    }
   }
 
   @override

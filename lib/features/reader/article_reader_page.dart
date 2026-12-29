@@ -1,0 +1,880 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/theme.dart';
+import '../../core/animations/shimmer_box.dart';
+import '../../core/db/app_database.dart';
+import '../../core/mock/connectivity_service.dart';
+import '../articles/article_models.dart';
+import '../auth/auth_providers.dart';
+import 'reader_models.dart';
+import 'reader_repository.dart';
+import 'reader_settings_provider.dart';
+import 'widgets/completion_celebration_dialog.dart';
+import 'widgets/typography_settings_sheet.dart';
+
+/// 顶部吸顶栏与进度条局部刷新状态（通过 `ValueNotifier` 驱动，绝不触发正文 `setState`）。
+class _ReaderHeaderState {
+  const _ReaderHeaderState({
+    required this.headerOpacity,
+    required this.progressRatio,
+    required this.isCompleted,
+  });
+
+  final double headerOpacity;
+  final double progressRatio;
+  final bool isCompleted;
+}
+
+/// ReadFlow 文章精读详情页（全宽通栏封面、滚动联动顶栏、排版主题、四重防丢进度、文末完读与上下篇切换）。
+class ArticleReaderPage extends ConsumerStatefulWidget {
+  const ArticleReaderPage({
+    super.key,
+    required this.articleId,
+    this.initialArticle,
+    this.orderedArticleIds,
+    this.initialParagraphIdx,
+    this.highlightWord,
+  });
+
+  final String articleId;
+  final ArticleRecord? initialArticle;
+  final List<String>? orderedArticleIds;
+
+  /// 由生词本「跳回原文」传入的目标段落索引。
+  final int? initialParagraphIdx;
+
+  /// 由生词本「跳回原文」传入的高亮目标词（Commit 2 接入脉冲高亮）。
+  final String? highlightWord;
+
+  @override
+  ConsumerState<ArticleReaderPage> createState() => _ArticleReaderPageState();
+}
+
+class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
+  final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<_ReaderHeaderState> _headerState =
+      ValueNotifier<_ReaderHeaderState>(
+        const _ReaderHeaderState(
+          headerOpacity: 0.0,
+          progressRatio: 0.0,
+          isCompleted: false,
+        ),
+      );
+
+  late final AppLifecycleListener _lifecycleListener;
+  late final ReaderRepository _readerRepo;
+  late final String _userId;
+
+  Timer? _scrollDebounceTimer;
+  Timer? _heartbeatTimer;
+
+  bool _isLoading = true;
+  ReaderArticlePayload? _payload;
+  List<String> _paragraphs = const <String>[];
+  List<GlobalKey> _paragraphKeys = const <GlobalKey>[];
+
+  bool _isResumed = true;
+  bool _hasRestoredPosition = false;
+  bool _isCompleted = false;
+  double _currentProgressRatio = 0.0;
+  double _currentScrollOffset = 0.0;
+  int _currentAnchorParagraphIdx = 0;
+  int _totalReadSeconds = 0;
+  int _sessionReadSeconds = 0;
+  bool _hasDirtyProgress = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _readerRepo = ref.read(readerRepositoryProvider);
+    _userId = ref.read(authControllerProvider).session?.user.id ?? '';
+    _scrollController.addListener(_handleScroll);
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () {
+        _isResumed = true;
+      },
+      onInactive: () {
+        _isResumed = false;
+        unawaited(_flushProgress());
+      },
+      onPause: () {
+        _isResumed = false;
+        unawaited(_flushProgress());
+      },
+    );
+    _startHeartbeat();
+    unawaited(_loadArticle());
+  }
+
+  @override
+  void dispose() {
+    _scrollDebounceTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    _lifecycleListener.dispose();
+    _scrollController
+      ..removeListener(_handleScroll)
+      ..dispose();
+    if (_hasDirtyProgress) {
+      unawaited(_flushProgress());
+    }
+    _headerState.dispose();
+    super.dispose();
+  }
+
+  void _startHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!_isResumed || !mounted || !(_payload?.isReady ?? false)) {
+        return;
+      }
+      _totalReadSeconds += 5;
+      _sessionReadSeconds += 5;
+      _hasDirtyProgress = true;
+      unawaited(_flushProgress());
+    });
+  }
+
+  Future<void> _loadArticle() async {
+    final token = ref.read(authControllerProvider).session?.token;
+    final isOffline = ref.read(connectivityProvider);
+    final payload = await _readerRepo.loadArticleForReading(
+      articleId: widget.articleId,
+      userId: _userId,
+      token: token,
+      isOffline: isOffline,
+      orderedArticleIds: widget.orderedArticleIds,
+    );
+    if (!mounted) {
+      return;
+    }
+
+    final article = payload.article;
+    final progress = payload.progress;
+    final paragraphs = (article != null && article.content.trim().isNotEmpty)
+        ? article.content
+              .split(RegExp(r'\n\s*\n'))
+              .map((String p) => p.trim())
+              .where((String p) => p.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
+
+    _isCompleted = (progress?.isCompleted ?? 0) == 1;
+    _currentProgressRatio = _isCompleted
+        ? 1.0
+        : (progress?.progressRatio ?? 0.0).clamp(0.0, 0.99);
+    _currentScrollOffset = progress?.scrollOffset ?? 0.0;
+    _currentAnchorParagraphIdx = progress?.anchorParagraphIdx ?? 0;
+    _totalReadSeconds = progress?.totalReadSeconds ?? 0;
+
+    _headerState.value = _ReaderHeaderState(
+      headerOpacity: 0.0,
+      progressRatio: _currentProgressRatio,
+      isCompleted: _isCompleted,
+    );
+
+    setState(() {
+      _payload = payload;
+      _paragraphs = paragraphs;
+      _paragraphKeys = List<GlobalKey>.generate(
+        paragraphs.length,
+        (_) => GlobalKey(),
+      );
+      _isLoading = false;
+    });
+
+    if (payload.isReady && !_hasRestoredPosition) {
+      _hasRestoredPosition = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        unawaited(_restoreReadingPosition());
+      });
+    }
+  }
+
+  Future<void> _restoreReadingPosition() async {
+    if (!_scrollController.hasClients) {
+      return;
+    }
+    final targetParagraph =
+        widget.initialParagraphIdx ??
+        (_currentAnchorParagraphIdx > 0 ? _currentAnchorParagraphIdx : null);
+
+    if (targetParagraph != null &&
+        targetParagraph >= 0 &&
+        targetParagraph < _paragraphKeys.length) {
+      final targetContext = _paragraphKeys[targetParagraph].currentContext;
+      if (targetContext != null) {
+        await Scrollable.ensureVisible(
+          targetContext,
+          alignment: 0.16,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+        return;
+      }
+    }
+
+    if (_currentScrollOffset > 0) {
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      final clampedOffset = _currentScrollOffset.clamp(0.0, maxExtent);
+      _scrollController.jumpTo(clampedOffset);
+    }
+  }
+
+  void _handleScroll() {
+    if (!_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    final pixels = position.pixels;
+    final maxExtent = position.maxScrollExtent;
+
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final coverHeight = screenWidth * 9 / 16;
+    final fadeStart = coverHeight * 0.65;
+    final fadeEnd = coverHeight + 48;
+    final headerOpacity = ((pixels - fadeStart) / (fadeEnd - fadeStart)).clamp(
+      0.0,
+      1.0,
+    );
+
+    final rawRatio = maxExtent <= 0 ? 0.0 : (pixels / maxExtent);
+    // 严格遵守 99% 完读边界：未点击「阅读完成」前上限锁定在 0.99
+    final nextRatio = _isCompleted ? 1.0 : rawRatio.clamp(0.0, 0.99);
+
+    _currentScrollOffset = pixels < 0 ? 0.0 : pixels;
+    if (nextRatio > _currentProgressRatio || !_isCompleted) {
+      _currentProgressRatio = _isCompleted ? 1.0 : nextRatio;
+    }
+    _hasDirtyProgress = true;
+
+    _headerState.value = _ReaderHeaderState(
+      headerOpacity: headerOpacity,
+      progressRatio: _currentProgressRatio,
+      isCompleted: _isCompleted,
+    );
+
+    _scrollDebounceTimer?.cancel();
+    _scrollDebounceTimer = Timer(const Duration(milliseconds: 300), () {
+      _currentAnchorParagraphIdx = _detectAnchorParagraphIndex();
+      unawaited(_flushProgress());
+    });
+  }
+
+  int _detectAnchorParagraphIndex() {
+    if (_paragraphKeys.isEmpty) {
+      return 0;
+    }
+    final topAnchorY = MediaQuery.paddingOf(context).top + 72.0;
+    for (var i = 0; i < _paragraphKeys.length; i++) {
+      final ctx = _paragraphKeys[i].currentContext;
+      if (ctx == null) {
+        continue;
+      }
+      final box = ctx.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) {
+        continue;
+      }
+      final bottomY = box.localToGlobal(Offset(0, box.size.height)).dy;
+      if (bottomY >= topAnchorY) {
+        return i;
+      }
+    }
+    return _paragraphKeys.length - 1;
+  }
+
+  Future<void> _flushProgress() async {
+    if (_userId.isEmpty || !(_payload?.isReady ?? false)) {
+      return;
+    }
+    _hasDirtyProgress = false;
+    try {
+      await _readerRepo.saveProgress(
+        userId: _userId,
+        articleId: widget.articleId,
+        progressRatio: _currentProgressRatio,
+        scrollOffset: _currentScrollOffset,
+        anchorParagraphIdx: _currentAnchorParagraphIdx,
+        totalReadSeconds: _totalReadSeconds,
+      );
+    } on Object {
+      // 退出或并发写库异常不阻塞页面生命周期
+    }
+  }
+
+  Future<void> _handleShare() async {
+    final article = _payload?.article ?? widget.initialArticle;
+    if (article == null) {
+      return;
+    }
+    final percent = _isCompleted
+        ? 100
+        : (_currentProgressRatio * 100).round().clamp(0, 99);
+    final shareText =
+        '${article.title}\n\n${article.summary}\n\n阅读进度：$percent% · 来自 ReadFlow';
+    await Clipboard.setData(ClipboardData(text: shareText));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('已复制文章摘要，可粘贴分享'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _openTypographySheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext context) {
+        return TypographySettingsSheet(
+          readSeconds: _totalReadSeconds,
+          progressRatio: _currentProgressRatio,
+          isCompleted: _isCompleted,
+        );
+      },
+    );
+  }
+
+  Future<void> _handleCompleteReading() async {
+    if (_userId.isEmpty || !(_payload?.isReady ?? false)) {
+      return;
+    }
+    _scrollDebounceTimer?.cancel();
+    _currentAnchorParagraphIdx = _detectAnchorParagraphIndex();
+
+    final summary = await _readerRepo.markArticleCompleted(
+      userId: _userId,
+      articleId: widget.articleId,
+      scrollOffset: _currentScrollOffset,
+      anchorParagraphIdx: _currentAnchorParagraphIdx,
+      totalReadSeconds: _totalReadSeconds,
+      sessionReadSeconds: _sessionReadSeconds,
+      nextArticleId: _payload?.nextArticleId,
+    );
+    if (!mounted) {
+      return;
+    }
+
+    setState(() {
+      _isCompleted = true;
+      _currentProgressRatio = 1.0;
+    });
+    _headerState.value = _ReaderHeaderState(
+      headerOpacity: _headerState.value.headerOpacity,
+      progressRatio: 1.0,
+      isCompleted: true,
+    );
+
+    final settings = ref.read(readerSettingsProvider);
+    final action = await showDialog<CompletionDialogAction>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return Theme(
+          data: buildReadFlowTheme(settings.themeMode),
+          child: CompletionCelebrationDialog(summary: summary),
+        );
+      },
+    );
+
+    if (!mounted || action == null) {
+      return;
+    }
+    switch (action) {
+      case CompletionDialogAction.readNext:
+        final nextId = summary.nextArticleId;
+        if (nextId != null) {
+          await _switchToNeighbor(nextId, isNext: true);
+        }
+      case CompletionDialogAction.finishAndBack:
+        Navigator.of(context).maybePop(true);
+      case CompletionDialogAction.stayOnPage:
+        break;
+    }
+  }
+
+  Future<void> _switchToNeighbor(
+    String targetArticleId, {
+    required bool isNext,
+  }) async {
+    _scrollDebounceTimer?.cancel();
+    _currentAnchorParagraphIdx = _detectAnchorParagraphIndex();
+    await _flushProgress();
+
+    final isOffline = ref.read(connectivityProvider);
+    if (isOffline) {
+      final cached = await _readerRepo.isArticleCached(targetArticleId);
+      if (!cached) {
+        if (!mounted) {
+          return;
+        }
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(isNext ? '下一篇尚未缓存正文，联网后即可阅读' : '上一篇尚未缓存正文，联网后即可阅读'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        return;
+      }
+    }
+
+    if (!mounted) {
+      return;
+    }
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => ArticleReaderPage(
+          articleId: targetArticleId,
+          orderedArticleIds: widget.orderedArticleIds,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = ref.watch(readerSettingsProvider);
+    final readerTheme = buildReadFlowTheme(settings.themeMode);
+    final colors = ReadFlowColors.forMode(settings.themeMode);
+    final article = _payload?.article ?? widget.initialArticle;
+
+    return Theme(
+      data: readerTheme,
+      child: Scaffold(
+        backgroundColor: colors.canvas,
+        body: Stack(
+          children: <Widget>[
+            _buildScrollableContent(context, colors, settings, article),
+            _buildOverlayHeader(context, colors, article),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScrollableContent(
+    BuildContext context,
+    ReadFlowColors colors,
+    ReaderSettings settings,
+    ArticleRecord? article,
+  ) {
+    final status = _payload?.status;
+
+    return CustomScrollView(
+      key: const Key('reader_scroll_view'),
+      controller: _scrollController,
+      slivers: <Widget>[
+        // 1. 全宽通栏封面（零左右边距，延伸至状态栏下方）
+        SliverToBoxAdapter(
+          child: Hero(
+            tag: 'hero-cover-${widget.articleId}',
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: article != null
+                  ? Image.asset(
+                      article.coverAsset,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (
+                        BuildContext context,
+                        Object error,
+                        StackTrace? stackTrace,
+                      ) => ColoredBox(color: colors.hairline),
+                    )
+                  : ColoredBox(color: colors.hairline),
+            ),
+          ),
+        ),
+        // 2. 分类难度标签、衬线大标题与正文区
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            ReadFlowSpacing.pageHorizontal,
+            18,
+            ReadFlowSpacing.pageHorizontal,
+            40,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (article != null) ...<Widget>[
+                  Text(
+                    '${ArticleCategoryOption.labelOf(article.category)} · ${article.difficulty}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: colors.inkSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Hero(
+                    tag: 'hero-title-${article.id}',
+                    flightShuttleBuilder:
+                        (
+                          BuildContext flightContext,
+                          Animation<double> animation,
+                          HeroFlightDirection flightDirection,
+                          BuildContext fromHeroContext,
+                          BuildContext toHeroContext,
+                        ) {
+                          return Material(
+                            type: MaterialType.transparency,
+                            child: toHeroContext.widget,
+                          );
+                        },
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Text(
+                        article.title,
+                        style: ReadFlowTypography.readerTitleStyle(
+                          color: colors.inkPrimary,
+                          fontSize: 24,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
+                if (_isLoading)
+                  _buildBodyShimmer(colors)
+                else if (status == ArticleLoadStatus.offlineUncached)
+                  _buildOfflineUncachedCard(
+                    context,
+                    colors,
+                    _payload?.offlineMessage ??
+                        ReaderRepository.offlineUncachedTip,
+                  )
+                else if (status == ArticleLoadStatus.notFound)
+                  _buildOfflineUncachedCard(context, colors, '未找到对应文章内容')
+                else ...<Widget>[
+                  ...List<Widget>.generate(_paragraphs.length, (int index) {
+                    return Padding(
+                      key: _paragraphKeys[index],
+                      padding: const EdgeInsets.only(bottom: 18),
+                      child: Text(
+                        _paragraphs[index],
+                        style: ReadFlowTypography.readerBodyStyle(
+                          color: colors.inkPrimary,
+                          fontSize: settings.fontSize,
+                          lineHeight: settings.lineHeight,
+                        ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 12),
+                  Divider(color: colors.hairline),
+                  const SizedBox(height: 20),
+                  _buildArticleFooterControls(context, colors),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBodyShimmer(ReadFlowColors colors) {
+    return const ShimmerScope(
+      key: Key('reader_body_shimmer'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          ShimmerBox(height: 16),
+          SizedBox(height: 10),
+          ShimmerBox(height: 16),
+          SizedBox(height: 10),
+          ShimmerBox(width: 240, height: 16),
+          SizedBox(height: 22),
+          ShimmerBox(height: 16),
+          SizedBox(height: 10),
+          ShimmerBox(height: 16),
+          SizedBox(height: 10),
+          ShimmerBox(width: 200, height: 16),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOfflineUncachedCard(
+    BuildContext context,
+    ReadFlowColors colors,
+    String message,
+  ) {
+    return Container(
+      key: const Key('reader_offline_uncached_card'),
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: ReadFlowRadius.cardBorderRadius,
+        border: Border.all(color: colors.hairline, width: 1),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.cloud_off_rounded, size: 40, color: colors.inkSecondary),
+          const SizedBox(height: 14),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.5,
+              color: colors.inkPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 18),
+          FilledButton(
+            key: const Key('reader_offline_back_button'),
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text('返回文章列表'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildArticleFooterControls(
+    BuildContext context,
+    ReadFlowColors colors,
+  ) {
+    final prevId = _payload?.prevArticleId;
+    final nextId = _payload?.nextArticleId;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        FilledButton.icon(
+          key: const Key('reader_complete_button'),
+          onPressed: _handleCompleteReading,
+          style: FilledButton.styleFrom(
+            backgroundColor: _isCompleted ? colors.success : colors.primary,
+            minimumSize: const Size.fromHeight(48),
+          ),
+          icon: Icon(
+            _isCompleted
+                ? Icons.check_circle_rounded
+                : Icons.check_circle_outline_rounded,
+            size: 19,
+          ),
+          label: Text(_isCompleted ? '已完成精读 · 查看打卡' : '阅读完成'),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: OutlinedButton(
+                key: const Key('reader_prev_article_button'),
+                onPressed: prevId == null
+                    ? null
+                    : () => unawaited(_switchToNeighbor(prevId, isNext: false)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  side: BorderSide(color: colors.hairline),
+                ),
+                child: const Text('← 上一篇'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: OutlinedButton(
+                key: const Key('reader_next_article_button'),
+                onPressed: nextId == null
+                    ? null
+                    : () => unawaited(_switchToNeighbor(nextId, isNext: true)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  side: BorderSide(color: colors.hairline),
+                ),
+                child: const Text('下一篇 →'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOverlayHeader(
+    BuildContext context,
+    ReadFlowColors colors,
+    ArticleRecord? article,
+  ) {
+    final topPadding = MediaQuery.paddingOf(context).top;
+
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: ValueListenableBuilder<_ReaderHeaderState>(
+        valueListenable: _headerState,
+        builder: (BuildContext context, _ReaderHeaderState metrics, Widget? _) {
+          final opacity = metrics.headerOpacity;
+          final showStickyBar = opacity > 0.02;
+          final pillBg = colors.surface.withValues(
+            alpha: (1.0 - opacity) * 0.86,
+          );
+          final progressColor = metrics.isCompleted
+              ? colors.success
+              : colors.accent;
+
+          return Container(
+            key: const Key('reader_overlay_header'),
+            color: colors.canvas.withValues(alpha: opacity),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SizedBox(height: topPadding),
+                SizedBox(
+                  height: 52,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Row(
+                      children: <Widget>[
+                        _HeaderActionPill(
+                          backgroundColor: pillBg,
+                          child: IconButton(
+                            key: const Key('reader_back_button'),
+                            tooltip: '返回',
+                            constraints: const BoxConstraints.tightFor(
+                              width: 38,
+                              height: 38,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.arrow_back_ios_new_rounded,
+                              size: 18,
+                              color: colors.inkPrimary,
+                            ),
+                            onPressed: () => Navigator.of(context).maybePop(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: showStickyBar && article != null
+                              ? Opacity(
+                                  opacity: opacity,
+                                  child: Text(
+                                    article.title,
+                                    key: const Key('reader_sticky_title'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.inkPrimary,
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        const SizedBox(width: 8),
+                        _HeaderActionPill(
+                          backgroundColor: pillBg,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              InkWell(
+                                key: const Key('reader_typography_button'),
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(20),
+                                ),
+                                onTap: _openTypographySheet,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 8,
+                                  ),
+                                  child: Text(
+                                    'Aa',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.inkPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                key: const Key('reader_share_button'),
+                                tooltip: '分享文章',
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 36,
+                                  height: 36,
+                                ),
+                                padding: EdgeInsets.zero,
+                                icon: Icon(
+                                  Icons.ios_share_rounded,
+                                  size: 18,
+                                  color: colors.inkPrimary,
+                                ),
+                                onPressed: _handleShare,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (showStickyBar)
+                  Opacity(
+                    opacity: opacity,
+                    child: SizedBox(
+                      key: const Key('reader_progress_bar'),
+                      height: 2.5,
+                      width: double.infinity,
+                      child: Stack(
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: ColoredBox(color: colors.hairline),
+                          ),
+                          FractionallySizedBox(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: metrics.progressRatio.clamp(0.0, 1.0),
+                            child: ColoredBox(color: progressColor),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HeaderActionPill extends StatelessWidget {
+  const _HeaderActionPill({required this.backgroundColor, required this.child});
+
+  final Color backgroundColor;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: backgroundColor,
+      borderRadius: const BorderRadius.all(Radius.circular(20)),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
+}

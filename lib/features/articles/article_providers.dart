@@ -175,6 +175,39 @@ class ArticleListController extends Notifier<ArticleListState> {
     );
   }
 
+  /// 静默从本地 SQLite 重新同步当前已加载页数的数据（从阅读页返回时平滑刷新进度环与缓存状态）。
+  Future<void> reloadFromLocal() async {
+    if (_disposed || state.isInitialLoading) {
+      return;
+    }
+    final token = _loadToken;
+    final loadedPageCount = state.currentPage + 1;
+    final aggregated = <ArticleWithProgress>[];
+    var hasMore = false;
+
+    for (var page = 0; page < loadedPageCount; page++) {
+      final result = await ref
+          .read(articleRepositoryProvider)
+          .fetchPage(
+            userId: _currentUserId,
+            category: state.category,
+            difficulty: state.difficulty,
+            page: page,
+            pageSize: pageSize,
+          );
+      if (_disposed || token != _loadToken) {
+        return;
+      }
+      aggregated.addAll(result.items);
+      hasMore = result.hasMore;
+      if (!hasMore) {
+        break;
+      }
+    }
+
+    state = state.copyWith(items: aggregated, hasMore: hasMore);
+  }
+
   /// 下拉刷新：在线同步最新远端元信息，离线优雅降级展示本地缓存并返回提示文案。
   Future<String> refresh() async {
     state = state.copyWith(isRefreshing: true);

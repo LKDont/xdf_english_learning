@@ -339,82 +339,86 @@ void main() {
       },
     );
 
-    test('still seeds and registers cleanly when SharedPreferences throws', () async {
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(db.close);
-      final tokenService = MockTokenService();
-      final repo = AuthRepository(
-        db: db,
-        tokenService: tokenService,
-        prefsFactory: () => Future<SharedPreferences>.error(
-          StateError('SharedPreferences unavailable'),
-        ),
-      );
+    test(
+      'still seeds and registers cleanly when SharedPreferences throws',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final tokenService = MockTokenService();
+        final repo = AuthRepository(
+          db: db,
+          tokenService: tokenService,
+          prefsFactory: () => Future<SharedPreferences>.error(
+            StateError('SharedPreferences unavailable'),
+          ),
+        );
 
-      // 即使 KV 插件异常，冷启动也应完成种子导入并降级到未登录态
-      expect(await repo.restoreSession(), isNull);
-      expect(await db.select(db.articles).get(), hasLength(16));
+        // 即使 KV 插件异常，冷启动也应完成种子导入并降级到未登录态
+        expect(await repo.restoreSession(), isNull);
+        expect(await db.select(db.articles).get(), hasLength(16));
 
-      // 首次注册不应因 KV 写入异常导致“账号已落库却报注册失败”
-      final session = await repo.register(
-        nickname: 'Kidon',
-        email: 'lkdont@163.com',
-        password: 'Xdf@2026',
-        confirmPassword: 'Xdf@2026',
-      );
-      expect(session.user.email, 'lkdont@163.com');
-      expect(tokenService.verifyToken(session.token).isValid, isTrue);
-    });
+        // 首次注册不应因 KV 写入异常导致“账号已落库却报注册失败”
+        final session = await repo.register(
+          nickname: 'Kidon',
+          email: 'lkdont@163.com',
+          password: 'Xdf@2026',
+          confirmPassword: 'Xdf@2026',
+        );
+        expect(session.user.email, 'lkdont@163.com');
+        expect(tokenService.verifyToken(session.token).isValid, isTrue);
+      },
+    );
 
-    testWidgets('completes end-to-end registration from LoginPage to MainShellPage', (
-      WidgetTester tester,
-    ) async {
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(db.close);
+    testWidgets(
+      'completes end-to-end registration from LoginPage to MainShellPage',
+      (WidgetTester tester) async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
 
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            appDatabaseProvider.overrideWithValue(db),
-            articleSkeletonDelayProvider.overrideWithValue(Duration.zero),
-          ],
-          child: const ReadFlowApp(),
-        ),
-      );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 80)),
-      );
-      await tester.pumpAndSettle();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              articleSkeletonDelayProvider.overrideWithValue(Duration.zero),
+            ],
+            child: const ReadFlowApp(),
+          ),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('goto_register_button')));
-      await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('goto_register_button')));
+        await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.byKey(const Key('register_nickname_field')),
-        'Kidon',
-      );
-      await tester.enterText(
-        find.byKey(const Key('register_email_field')),
-        'lkdont@163.com',
-      );
-      await tester.enterText(
-        find.byKey(const Key('register_password_field')),
-        'Xdf@2026',
-      );
-      await tester.enterText(
-        find.byKey(const Key('register_confirm_password_field')),
-        'Xdf@2026',
-      );
+        await tester.enterText(
+          find.byKey(const Key('register_nickname_field')),
+          'Kidon',
+        );
+        await tester.enterText(
+          find.byKey(const Key('register_email_field')),
+          'lkdont@163.com',
+        );
+        await tester.enterText(
+          find.byKey(const Key('register_password_field')),
+          'Xdf@2026',
+        );
+        await tester.enterText(
+          find.byKey(const Key('register_confirm_password_field')),
+          'Xdf@2026',
+        );
 
-      await tester.tap(find.byKey(const Key('register_submit_button')));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 80)),
-      );
-      await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('register_submit_button')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('发现阅读'), findsOneWidget);
-      expect(find.text('注册失败，请稍后重试'), findsNothing);
-      expect(find.text('该邮箱已被注册，请直接登录'), findsNothing);
-    });
+        expect(find.text('发现阅读'), findsOneWidget);
+        expect(find.text('注册失败，请稍后重试'), findsNothing);
+        expect(find.text('该邮箱已被注册，请直接登录'), findsNothing);
+      },
+    );
   });
 }

@@ -5,8 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme.dart';
 import '../../core/animations/shimmer_box.dart';
+import '../reader/article_reader_page.dart';
 import 'article_models.dart';
-import 'article_preview_page.dart';
 import 'article_providers.dart';
 import 'article_search_page.dart';
 import 'widgets/article_card.dart';
@@ -73,12 +73,25 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
     );
   }
 
-  void _openArticlePreview(ArticleWithProgress item) {
-    Navigator.of(context).push(
+  Future<void> _openArticleReader(ArticleWithProgress item) async {
+    final orderedIds = ref
+        .read(articleListControllerProvider)
+        .items
+        .map((ArticleWithProgress e) => e.id)
+        .toList(growable: false);
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) => ArticlePreviewPage(item: item),
+        builder: (BuildContext context) => ArticleReaderPage(
+          articleId: item.id,
+          initialArticle: item.article,
+          orderedArticleIds: orderedIds,
+        ),
       ),
     );
+    if (!mounted) {
+      return;
+    }
+    await ref.read(articleListControllerProvider.notifier).reloadFromLocal();
   }
 
   @override
@@ -232,7 +245,7 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
             padding: const EdgeInsets.only(bottom: ReadFlowSpacing.cardGap),
             child: ArticleCard(
               item: item,
-              onTap: () => _openArticlePreview(item),
+              onTap: () => unawaited(_openArticleReader(item)),
             ),
           );
         },

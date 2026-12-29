@@ -5,7 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/animations/anim_constants.dart';
+import '../../core/animations/interactive_route.dart';
 import '../../core/animations/shimmer_box.dart';
 import '../../core/db/app_database.dart';
 import '../../core/mock/connectivity_service.dart';
@@ -547,13 +550,10 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     if (!mounted) {
       return;
     }
-    await Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => ArticleReaderPage(
-          articleId: targetArticleId,
-          orderedArticleIds: widget.orderedArticleIds,
-        ),
-      ),
+    await AppRouter.replaceArticleReader<void, void>(
+      context,
+      articleId: targetArticleId,
+      orderedArticleIds: widget.orderedArticleIds,
     );
   }
 
@@ -599,10 +599,10 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
       key: const Key('reader_scroll_view'),
       controller: _scrollController,
       slivers: <Widget>[
-        // 1. 全宽通栏封面（零左右边距，延伸至状态栏下方）
+        // 1. 全宽通栏封面（零左右边距，延伸至状态栏下方，共享元素飞行期间平滑插值圆角）
         SliverToBoxAdapter(
-          child: Hero(
-            tag: 'hero-cover-${widget.articleId}',
+          child: ArticleCoverHero(
+            articleId: widget.articleId,
             child: AspectRatio(
               aspectRatio: 16 / 9,
               child: article != null
@@ -642,30 +642,12 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Hero(
-                    tag: 'hero-title-${article.id}',
-                    flightShuttleBuilder:
-                        (
-                          BuildContext flightContext,
-                          Animation<double> animation,
-                          HeroFlightDirection flightDirection,
-                          BuildContext fromHeroContext,
-                          BuildContext toHeroContext,
-                        ) {
-                          return Material(
-                            type: MaterialType.transparency,
-                            child: toHeroContext.widget,
-                          );
-                        },
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: Text(
-                        article.title,
-                        style: ReadFlowTypography.readerTitleStyle(
-                          color: colors.inkPrimary,
-                          fontSize: 24,
-                        ),
-                      ),
+                  ArticleTitleHero(
+                    articleId: article.id,
+                    title: article.title,
+                    style: ReadFlowTypography.readerTitleStyle(
+                      color: colors.inkPrimary,
+                      fontSize: 24,
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -681,83 +663,130 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
                   )
                 else if (status == ArticleLoadStatus.notFound)
                   _buildOfflineUncachedCard(context, colors, '未找到对应文章内容')
-                else ...<Widget>[
-                  ...List<Widget>.generate(_paragraphs.length, (int index) {
-                    final bodyStyle = ReadFlowTypography.readerBodyStyle(
-                      color: colors.inkPrimary,
-                      fontSize: settings.fontSize,
-                      lineHeight: settings.lineHeight,
-                    );
-                    final isPulseTarget =
-                        _pulseHighlightWord != null &&
-                        (_pulseHighlightParagraphIdx == null ||
-                            _pulseHighlightParagraphIdx == index);
-                    final activeWordForPara = _activeLookupParagraphIdx == index
-                        ? _activeLookupWord
-                        : null;
-
-                    Widget paragraphWidget;
-                    if (isPulseTarget) {
-                      paragraphWidget = AnimatedBuilder(
-                        animation: _pulseController,
-                        builder: (BuildContext context, Widget? child) {
-                          final pulse = _pulseController.isAnimating
-                              ? math
-                                    .sin(_pulseController.value * math.pi * 2)
-                                    .abs()
-                              : 0.0;
-                          return InteractiveParagraph(
-                            paragraph: _paragraphs[index],
-                            paragraphIndex: index,
-                            textStyle: bodyStyle,
-                            collectedWords: collectedWords,
-                            activeLookupWord: activeWordForPara,
-                            pulseHighlightWord: _pulseHighlightWord,
-                            pulseValue: pulse,
-                            onWordLongPress:
-                                (WordToken token, String sentence) {
-                                  unawaited(
-                                    _handleWordLongPress(
-                                      index,
-                                      token,
-                                      sentence,
-                                    ),
-                                  );
-                                },
+                else
+                  _buildBodyEntrance(
+                    context,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        ...List<Widget>.generate(_paragraphs.length, (
+                          int index,
+                        ) {
+                          final bodyStyle = ReadFlowTypography.readerBodyStyle(
+                            color: colors.inkPrimary,
+                            fontSize: settings.fontSize,
+                            lineHeight: settings.lineHeight,
                           );
-                        },
-                      );
-                    } else {
-                      paragraphWidget = InteractiveParagraph(
-                        paragraph: _paragraphs[index],
-                        paragraphIndex: index,
-                        textStyle: bodyStyle,
-                        collectedWords: collectedWords,
-                        activeLookupWord: activeWordForPara,
-                        onWordLongPress: (WordToken token, String sentence) {
-                          unawaited(
-                            _handleWordLongPress(index, token, sentence),
-                          );
-                        },
-                      );
-                    }
+                          final isPulseTarget =
+                              _pulseHighlightWord != null &&
+                              (_pulseHighlightParagraphIdx == null ||
+                                  _pulseHighlightParagraphIdx == index);
+                          final activeWordForPara =
+                              _activeLookupParagraphIdx == index
+                              ? _activeLookupWord
+                              : null;
 
-                    return Padding(
-                      key: _paragraphKeys[index],
-                      padding: const EdgeInsets.only(bottom: 18),
-                      child: paragraphWidget,
-                    );
-                  }),
-                  const SizedBox(height: 12),
-                  Divider(color: colors.hairline),
-                  const SizedBox(height: 20),
-                  _buildArticleFooterControls(context, colors),
-                ],
+                          Widget paragraphWidget;
+                          if (isPulseTarget) {
+                            paragraphWidget = AnimatedBuilder(
+                              animation: _pulseController,
+                              builder: (BuildContext context, Widget? child) {
+                                final pulse = _pulseController.isAnimating
+                                    ? math
+                                          .sin(
+                                            _pulseController.value *
+                                                math.pi *
+                                                2,
+                                          )
+                                          .abs()
+                                    : 0.0;
+                                return InteractiveParagraph(
+                                  paragraph: _paragraphs[index],
+                                  paragraphIndex: index,
+                                  textStyle: bodyStyle,
+                                  collectedWords: collectedWords,
+                                  activeLookupWord: activeWordForPara,
+                                  pulseHighlightWord: _pulseHighlightWord,
+                                  pulseValue: pulse,
+                                  onWordLongPress:
+                                      (WordToken token, String sentence) {
+                                        unawaited(
+                                          _handleWordLongPress(
+                                            index,
+                                            token,
+                                            sentence,
+                                          ),
+                                        );
+                                      },
+                                );
+                              },
+                            );
+                          } else {
+                            paragraphWidget = InteractiveParagraph(
+                              paragraph: _paragraphs[index],
+                              paragraphIndex: index,
+                              textStyle: bodyStyle,
+                              collectedWords: collectedWords,
+                              activeLookupWord: activeWordForPara,
+                              onWordLongPress:
+                                  (WordToken token, String sentence) {
+                                    unawaited(
+                                      _handleWordLongPress(
+                                        index,
+                                        token,
+                                        sentence,
+                                      ),
+                                    );
+                                  },
+                            );
+                          }
+
+                          return Padding(
+                            key: _paragraphKeys[index],
+                            padding: const EdgeInsets.only(bottom: 18),
+                            child: paragraphWidget,
+                          );
+                        }),
+                        const SizedBox(height: 12),
+                        Divider(color: colors.hairline),
+                        const SizedBox(height: 20),
+                        _buildArticleFooterControls(context, colors),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+
+  /// 正文首屏协同入场：绑定路由动画后 65%（`Interval(0.35, 1.0)`），从 `+20px` 柔和上移淡入，
+  /// 直达渲染或无路由动画时安全降级为静态呈现。
+  Widget _buildBodyEntrance(BuildContext context, {required Widget child}) {
+    final routeAnimation = ModalRoute.of(context)?.animation;
+    if (routeAnimation == null) {
+      return child;
+    }
+    return AnimatedBuilder(
+      animation: routeAnimation,
+      child: child,
+      builder: (BuildContext context, Widget? builtChild) {
+        final t = AnimConstants.articleBodyEnterInterval.transform(
+          routeAnimation.value.clamp(0.0, 1.0),
+        );
+        final dy = AnimConstants.articleBodyEnterTranslateY * (1.0 - t);
+        return RepaintBoundary(
+          child: Opacity(
+            opacity: t.clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0, dy),
+              child: builtChild,
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1006,23 +1035,42 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
                   ),
                 ),
                 if (showStickyBar)
-                  Opacity(
-                    opacity: opacity,
-                    child: SizedBox(
-                      key: const Key('reader_progress_bar'),
-                      height: 2.5,
-                      width: double.infinity,
-                      child: Stack(
-                        children: <Widget>[
-                          Positioned.fill(
-                            child: ColoredBox(color: colors.hairline),
-                          ),
-                          FractionallySizedBox(
-                            alignment: Alignment.centerLeft,
-                            widthFactor: metrics.progressRatio.clamp(0.0, 1.0),
-                            child: ColoredBox(color: progressColor),
-                          ),
-                        ],
+                  RepaintBoundary(
+                    child: Opacity(
+                      opacity: opacity,
+                      child: SizedBox(
+                        key: const Key('reader_progress_bar'),
+                        height: 2.5,
+                        width: double.infinity,
+                        child: Stack(
+                          children: <Widget>[
+                            Positioned.fill(
+                              child: ColoredBox(color: colors.hairline),
+                            ),
+                            Positioned.fill(
+                              child: TweenAnimationBuilder<double>(
+                                duration: AnimConstants.progressDuration,
+                                curve: AnimConstants.progressCurve,
+                                tween: Tween<double>(
+                                  end: metrics.progressRatio.clamp(0.0, 1.0),
+                                ),
+                                builder:
+                                    (
+                                      BuildContext context,
+                                      double animatedRatio,
+                                      Widget? child,
+                                    ) {
+                                      return Transform.scale(
+                                        scaleX: animatedRatio,
+                                        alignment: Alignment.centerLeft,
+                                        child: child,
+                                      );
+                                    },
+                                child: ColoredBox(color: progressColor),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

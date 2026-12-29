@@ -221,6 +221,14 @@ class OfflineDictionary {
     return trimmed.replaceAll(RegExp(r"^[^a-z]+|[^a-z]+$"), '');
   }
 
+  /// 生成常见英语变形词的词根候选列表（供词典查词与阅读器变形词下划线/高亮匹配复用）。
+  static List<String> lemmaCandidates(String normalizedWord) {
+    if (normalizedWord.isEmpty) {
+      return const <String>[];
+    }
+    return _generateLemmaCandidates(normalizedWord);
+  }
+
   static List<String> _generateLemmaCandidates(String word) {
     final candidates = <String>[];
     void addCandidate(String value) {

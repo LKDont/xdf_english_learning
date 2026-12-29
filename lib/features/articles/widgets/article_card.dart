@@ -1,10 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme.dart';
+import '../../../core/animations/interactive_route.dart';
 import '../article_models.dart';
 import 'reading_progress_ring.dart';
 
-/// 首页文章卡片（16px 圆角 + 1px hairline 描边 + 零渐变 + 预埋 Hero 锚点）。
+/// 首页文章卡片（16px 圆角 + 1px hairline 描边 + 零渐变 + 预埋共享元素 Hero 锚点）。
 class ArticleCard extends StatelessWidget {
   const ArticleCard({super.key, required this.item, required this.onTap});
 
@@ -31,8 +32,8 @@ class ArticleCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Hero(
-                tag: 'hero-cover-${article.id}',
+              ArticleCoverHero(
+                articleId: article.id,
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
                   child: Image.asset(
@@ -67,32 +68,14 @@ class ArticleCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Hero(
-                            tag: 'hero-title-${article.id}',
-                            flightShuttleBuilder:
-                                (
-                                  BuildContext flightContext,
-                                  Animation<double> animation,
-                                  HeroFlightDirection flightDirection,
-                                  BuildContext fromHeroContext,
-                                  BuildContext toHeroContext,
-                                ) {
-                                  return Material(
-                                    type: MaterialType.transparency,
-                                    child: toHeroContext.widget,
-                                  );
-                                },
-                            child: Material(
-                              type: MaterialType.transparency,
-                              child: Text(
-                                article.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: ReadFlowTypography.readerTitleStyle(
-                                  color: colors.inkPrimary,
-                                  fontSize: 17,
-                                ),
-                              ),
+                          ArticleTitleHero(
+                            articleId: article.id,
+                            title: article.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: ReadFlowTypography.readerTitleStyle(
+                              color: colors.inkPrimary,
+                              fontSize: 17,
                             ),
                           ),
                           const SizedBox(height: 8),

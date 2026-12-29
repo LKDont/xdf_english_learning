@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/router.dart';
 import '../../app/theme.dart';
 import '../articles/article_models.dart';
 import '../auth/auth_providers.dart';
-import '../reader/article_reader_page.dart';
 import 'vocabulary_detail_page.dart';
 import 'vocabulary_models.dart';
 import 'vocabulary_providers.dart';
@@ -60,14 +60,11 @@ class _VocabularyListPageState extends ConsumerState<VocabularyListPage> {
   }
 
   Future<void> _jumpToArticle(VocabularyItem item) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => ArticleReaderPage(
-          articleId: item.articleId,
-          initialParagraphIdx: item.paragraphIdx,
-          highlightWord: item.normalizedWord,
-        ),
-      ),
+    await AppRouter.pushArticleReader<void>(
+      context,
+      articleId: item.articleId,
+      initialParagraphIdx: item.paragraphIdx,
+      highlightWord: item.normalizedWord,
     );
   }
 

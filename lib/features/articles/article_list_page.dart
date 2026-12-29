@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/animations/anim_constants.dart';
 import '../../core/animations/shimmer_box.dart';
-import '../reader/article_reader_page.dart';
+import '../../core/animations/stagger_item.dart';
 import 'article_models.dart';
 import 'article_providers.dart';
 import 'article_search_page.dart';
@@ -22,6 +24,11 @@ class ArticleListPage extends ConsumerStatefulWidget {
 
 class _ArticleListPageState extends ConsumerState<ArticleListPage> {
   final ScrollController _scrollController = ScrollController();
+  final Set<int> _playedStaggerIndices = <int>{};
+  int _staggerBatchId = 0;
+  String? _lastCategory;
+  String? _lastDifficulty;
+  bool _wasInitialLoading = true;
 
   @override
   void initState() {
@@ -54,6 +61,10 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
     if (!mounted) {
       return;
     }
+    setState(() {
+      _staggerBatchId++;
+      _playedStaggerIndices.clear();
+    });
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -79,14 +90,11 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
         .items
         .map((ArticleWithProgress e) => e.id)
         .toList(growable: false);
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => ArticleReaderPage(
-          articleId: item.id,
-          initialArticle: item.article,
-          orderedArticleIds: orderedIds,
-        ),
-      ),
+    await AppRouter.pushArticleReader<void>(
+      context,
+      articleId: item.id,
+      initialArticle: item.article,
+      orderedArticleIds: orderedIds,
     );
     if (!mounted) {
       return;
@@ -98,6 +106,19 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
   Widget build(BuildContext context) {
     final colors = context.readFlowColors;
     final state = ref.watch(articleListControllerProvider);
+
+    final filterChanged =
+        _lastCategory != null &&
+        (_lastCategory != state.category ||
+            _lastDifficulty != state.difficulty);
+    final finishedInitialLoad = _wasInitialLoading && !state.isInitialLoading;
+    if (filterChanged || finishedInitialLoad) {
+      _staggerBatchId++;
+      _playedStaggerIndices.clear();
+    }
+    _lastCategory = state.category;
+    _lastDifficulty = state.difficulty;
+    _wasInitialLoading = state.isInitialLoading;
 
     return Scaffold(
       body: SafeArea(
@@ -241,11 +262,21 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
             return _buildFooter(context, state);
           }
           final item = state.items[index];
+          final shouldAnimate =
+              index < AnimConstants.staggerMaxFirstScreenCount &&
+              !_playedStaggerIndices.contains(index);
           return Padding(
             padding: const EdgeInsets.only(bottom: ReadFlowSpacing.cardGap),
-            child: ArticleCard(
-              item: item,
-              onTap: () => unawaited(_openArticleReader(item)),
+            child: StaggerItem(
+              key: ValueKey<String>('stagger_${_staggerBatchId}_${item.id}'),
+              index: index,
+              batchId: _staggerBatchId,
+              shouldAnimate: shouldAnimate,
+              onAnimationStarted: () => _playedStaggerIndices.add(index),
+              child: ArticleCard(
+                item: item,
+                onTap: () => unawaited(_openArticleReader(item)),
+              ),
             ),
           );
         },

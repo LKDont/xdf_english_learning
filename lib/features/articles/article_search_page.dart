@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/router.dart';
 import '../../app/theme.dart';
 import '../auth/auth_providers.dart';
-import '../reader/article_reader_page.dart';
 import 'article_models.dart';
 import 'article_providers.dart';
 
@@ -84,13 +84,10 @@ class _ArticleSearchPageState extends ConsumerState<ArticleSearchPage> {
     if (!mounted) {
       return;
     }
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => ArticleReaderPage(
-          articleId: result.item.id,
-          initialArticle: result.item.article,
-        ),
-      ),
+    await AppRouter.pushArticleReader<void>(
+      context,
+      articleId: result.item.id,
+      initialArticle: result.item.article,
     );
     if (!mounted) {
       return;

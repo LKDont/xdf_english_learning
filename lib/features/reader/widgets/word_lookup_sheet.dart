@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme.dart';
+import '../../../core/animations/bounce_button.dart';
 import '../../../core/db/offline_dictionary.dart';
 import '../../articles/article_models.dart';
 
@@ -110,18 +111,12 @@ class _WordLookupSheetState extends State<WordLookupSheet> {
                       ),
                     ),
                   ),
-                  // 单个收藏/取消收藏图标按钮（M5 在此处升级 BounceBookmarkButton 形变弹跳微交互）
-                  IconButton(
+                  BounceBookmarkButton(
                     key: const Key('word_lookup_bookmark_button'),
+                    isCollected: _isCollected,
+                    isBusy: _isBusy,
                     tooltip: _isCollected ? '取消收藏' : '收藏到生词本',
-                    onPressed: _isBusy ? null : _toggle,
-                    icon: Icon(
-                      _isCollected
-                          ? Icons.bookmark_rounded
-                          : Icons.bookmark_border_rounded,
-                      size: 26,
-                      color: _isCollected ? colors.accent : colors.inkSecondary,
-                    ),
+                    onPressed: _toggle,
                   ),
                 ],
               ),

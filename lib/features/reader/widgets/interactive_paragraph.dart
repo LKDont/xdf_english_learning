@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme.dart';
+import '../../../core/db/offline_dictionary.dart';
 import '../../../core/utils/word_tokenizer.dart';
 
 /// 阅读器可交互英文段落：支持按词长按取词、已收藏词下划线标识及跳回原文脉冲高亮。
@@ -63,6 +64,31 @@ class _InteractiveParagraphState extends State<InteractiveParagraph> {
     _recognizers.clear();
   }
 
+  bool _matchesCollected(String wordLower) {
+    if (widget.collectedWords.isEmpty) {
+      return false;
+    }
+    if (widget.collectedWords.contains(wordLower)) {
+      return true;
+    }
+    for (final candidate in OfflineDictionary.lemmaCandidates(wordLower)) {
+      if (widget.collectedWords.contains(candidate)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _matchesTargetWord(String wordLower, String? targetLower) {
+    if (targetLower == null || targetLower.isEmpty) {
+      return false;
+    }
+    if (wordLower == targetLower) {
+      return true;
+    }
+    return OfflineDictionary.lemmaCandidates(wordLower).contains(targetLower);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.readFlowColors;
@@ -89,12 +115,11 @@ class _InteractiveParagraphState extends State<InteractiveParagraph> {
       _recognizers.add(recognizer);
 
       final wordLower = token.normalizedWord;
-      final isCollected = widget.collectedWords.contains(wordLower);
+      final isCollected = _matchesCollected(wordLower);
       final isActive =
           normalizedActive != null && wordLower == normalizedActive;
       final isPulsing =
-          normalizedPulse != null &&
-          wordLower == normalizedPulse &&
+          _matchesTargetWord(wordLower, normalizedPulse) &&
           widget.pulseValue > 0.0;
 
       TextStyle wordStyle = widget.textStyle;

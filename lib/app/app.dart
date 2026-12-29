@@ -1,91 +1,74 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/auth/auth_providers.dart';
+import '../features/auth/login_page.dart';
+import '../features/auth/widgets/readflow_brand_logo.dart';
+import 'main_shell_page.dart';
 import 'theme.dart';
 
-/// ReadFlow 应用根组件。
-class ReadFlowApp extends StatelessWidget {
+/// ReadFlow 应用根组件：接入冷启动鉴权恢复与主导航路由切换。
+class ReadFlowApp extends ConsumerWidget {
   const ReadFlowApp({super.key, this.themeMode = ReadFlowThemeMode.light});
 
   final ReadFlowThemeMode themeMode;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final authState = ref.watch(authControllerProvider);
+
+    final Widget home = switch (authState.status) {
+      AuthStatus.initializing => const _ReadFlowLoadingPage(),
+      AuthStatus.unauthenticated => const LoginPage(),
+      AuthStatus.authenticated => const MainShellPage(),
+    };
+
     return MaterialApp(
       title: 'ReadFlow',
       debugShowCheckedModeBanner: false,
       theme: buildReadFlowTheme(themeMode),
-      home: const _ReadFlowBootstrapPage(),
+      home: home,
     );
   }
 }
 
-class _ReadFlowBootstrapPage extends StatelessWidget {
-  const _ReadFlowBootstrapPage();
+class _ReadFlowLoadingPage extends StatelessWidget {
+  const _ReadFlowLoadingPage();
 
   @override
   Widget build(BuildContext context) {
     final colors = context.readFlowColors;
-    final textTheme = Theme.of(context).textTheme;
-
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: ReadFlowSpacing.pageHorizontalInsets,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: colors.primary,
-                          borderRadius: ReadFlowRadius.controlBorderRadius,
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          'R',
-                          style: ReadFlowTypography.readerTitleStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'ReadFlow',
-                        style: ReadFlowTypography.readerTitleStyle(
-                          color: colors.inkPrimary,
-                          fontSize: 26,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '英语精读 · 每天进步一点',
-                        style: textTheme.bodyMedium?.copyWith(
-                          color: colors.inkSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Divider(color: colors.hairline),
-                      const SizedBox(height: 12),
-                      Text(
-                        'A calm editorial space for focused English reading.',
-                        style: ReadFlowTypography.readerBodyStyle(
-                          color: colors.inkPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const ReadFlowBrandLogo(size: 64),
+              const SizedBox(height: 16),
+              Text(
+                'ReadFlow',
+                style: ReadFlowTypography.readerTitleStyle(
+                  color: colors.inkPrimary,
+                  fontSize: 28,
                 ),
               ),
-            ),
+              const SizedBox(height: 6),
+              Text(
+                '英语精读 · 每天进步一点',
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: colors.inkSecondary),
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: colors.primary,
+                ),
+              ),
+            ],
           ),
         ),
       ),

@@ -4,13 +4,29 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xdf_english_learning/app/app.dart';
 import 'package:xdf_english_learning/app/theme.dart';
 import 'package:xdf_english_learning/core/animations/anim_constants.dart';
+import 'package:xdf_english_learning/features/auth/auth_providers.dart';
+
+class _StubUnauthenticatedController extends AuthController {
+  @override
+  AuthState build() => const AuthState.unauthenticated();
+}
 
 void main() {
   group('ReadFlow bootstrap & themes', () {
     testWidgets('renders ReadFlowApp with ProviderScope in light mode', (
       WidgetTester tester,
     ) async {
-      await tester.pumpWidget(const ProviderScope(child: ReadFlowApp()));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(
+              _StubUnauthenticatedController.new,
+            ),
+          ],
+          child: const ReadFlowApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
 
       expect(find.text('ReadFlow'), findsOneWidget);
       expect(find.text('英语精读 · 每天进步一点'), findsOneWidget);
@@ -29,10 +45,16 @@ void main() {
       WidgetTester tester,
     ) async {
       await tester.pumpWidget(
-        const ProviderScope(
-          child: ReadFlowApp(themeMode: ReadFlowThemeMode.sepia),
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(
+              _StubUnauthenticatedController.new,
+            ),
+          ],
+          child: const ReadFlowApp(themeMode: ReadFlowThemeMode.sepia),
         ),
       );
+      await tester.pumpAndSettle();
       var context = tester.element(find.byType(Scaffold));
       expect(context.readFlowColors, ReadFlowColors.sepia);
       expect(
@@ -41,8 +63,13 @@ void main() {
       );
 
       await tester.pumpWidget(
-        const ProviderScope(
-          child: ReadFlowApp(themeMode: ReadFlowThemeMode.dark),
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(
+              _StubUnauthenticatedController.new,
+            ),
+          ],
+          child: const ReadFlowApp(themeMode: ReadFlowThemeMode.dark),
         ),
       );
       await tester.pumpAndSettle();

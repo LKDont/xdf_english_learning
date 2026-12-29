@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/articles/article_list_page.dart';
 import '../features/auth/auth_providers.dart';
 import 'theme.dart';
 
@@ -23,7 +24,7 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
       body: IndexedStack(
         index: _currentIndex,
         children: const <Widget>[
-          _ReadingPlaceholderTab(),
+          ArticleListPage(),
           _VocabularyPlaceholderTab(),
           _ProfileBasicTab(),
         ],
@@ -69,24 +70,6 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
               label: '我的',
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ReadingPlaceholderTab extends StatelessWidget {
-  const _ReadingPlaceholderTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.readFlowColors;
-    return SafeArea(
-      child: Center(
-        child: Text(
-          '发现阅读',
-          style: Theme.of(context).textTheme.headlineMedium
-              ?.copyWith(color: colors.inkPrimary),
         ),
       ),
     );

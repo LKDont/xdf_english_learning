@@ -5,9 +5,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/analytics/analytics_models.dart';
+import '../../core/analytics/analytics_providers.dart';
+import '../../core/analytics/impression_tracker.dart';
 import '../../core/animations/anim_constants.dart';
 import '../../core/animations/shimmer_box.dart';
 import '../../core/animations/stagger_item.dart';
+import '../../core/mock/connectivity_service.dart';
 import 'article_models.dart';
 import 'article_providers.dart';
 import 'article_search_page.dart';
@@ -25,6 +29,7 @@ class ArticleListPage extends ConsumerStatefulWidget {
 class _ArticleListPageState extends ConsumerState<ArticleListPage> {
   final ScrollController _scrollController = ScrollController();
   final Set<int> _playedStaggerIndices = <int>{};
+  late final ImpressionTracker _impressionTracker;
   int _staggerBatchId = 0;
   String? _lastCategory;
   String? _lastDifficulty;
@@ -33,11 +38,31 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
   @override
   void initState() {
     super.initState();
+    _impressionTracker = ImpressionTracker(
+      onExpose: (ImpressionRecord record) {
+        if (!mounted) {
+          return;
+        }
+        unawaited(
+          ref.read(analyticsServiceProvider).track(
+            AnalyticsEventNames.articleListExpose,
+            <String, Object?>{
+              'article_id': record.articleId,
+              'position': record.position,
+              'category': record.category,
+              'difficulty': record.difficulty,
+              'tab': record.tab,
+            },
+          ),
+        );
+      },
+    );
     _scrollController.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    _impressionTracker.dispose();
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
@@ -55,11 +80,20 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
   }
 
   Future<void> _handleRefresh() async {
+    final isOffline = ref.read(connectivityProvider);
     final feedback = await ref
         .read(articleListControllerProvider.notifier)
         .refresh();
     if (!mounted) {
       return;
+    }
+    if (isOffline) {
+      unawaited(
+        ref.read(analyticsServiceProvider).track(
+          AnalyticsEventNames.offlineHit,
+          const <String, Object?>{'scene': 'list'},
+        ),
+      );
     }
     setState(() {
       _staggerBatchId++;
@@ -161,6 +195,19 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
             SlidingCategoryTabs(
               selectedCategory: state.category,
               onSelected: (String category) {
+                final fromCategory = state.category;
+                if (fromCategory != category) {
+                  unawaited(
+                    ref.read(analyticsServiceProvider).track(
+                      AnalyticsEventNames.categorySwitch,
+                      <String, Object?>{
+                        'from_category': fromCategory,
+                        'to_category': category,
+                        'difficulty': state.difficulty,
+                      },
+                    ),
+                  );
+                }
                 unawaited(
                   ref
                       .read(articleListControllerProvider.notifier)
@@ -187,6 +234,18 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
                     label: ArticleDifficultyOption.labelOf(code),
                     selected: isSelected,
                     onTap: () {
+                      if (state.difficulty != code) {
+                        unawaited(
+                          ref.read(analyticsServiceProvider).track(
+                            AnalyticsEventNames.categorySwitch,
+                            <String, Object?>{
+                              'from_category': state.category,
+                              'to_category': state.category,
+                              'difficulty': code,
+                            },
+                          ),
+                        );
+                      }
                       unawaited(
                         ref
                             .read(articleListControllerProvider.notifier)
@@ -262,20 +321,31 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
             return _buildFooter(context, state);
           }
           final item = state.items[index];
+          final sessionId = ref.read(sessionManagerProvider).currentSessionId;
+          final filterKey = '${state.category}:${state.difficulty}';
           final shouldAnimate =
               index < AnimConstants.staggerMaxFirstScreenCount &&
               !_playedStaggerIndices.contains(index);
           return Padding(
             padding: const EdgeInsets.only(bottom: ReadFlowSpacing.cardGap),
-            child: StaggerItem(
-              key: ValueKey<String>('stagger_${_staggerBatchId}_${item.id}'),
-              index: index,
-              batchId: _staggerBatchId,
-              shouldAnimate: shouldAnimate,
-              onAnimationStarted: () => _playedStaggerIndices.add(index),
-              child: ArticleCard(
-                item: item,
-                onTap: () => unawaited(_openArticleReader(item)),
+            child: ImpressionVisibilityDetector(
+              tracker: _impressionTracker,
+              sessionId: sessionId,
+              filterKey: filterKey,
+              articleId: item.id,
+              position: index,
+              category: item.article.category,
+              difficulty: item.article.difficulty,
+              child: StaggerItem(
+                key: ValueKey<String>('stagger_${_staggerBatchId}_${item.id}'),
+                index: index,
+                batchId: _staggerBatchId,
+                shouldAnimate: shouldAnimate,
+                onAnimationStarted: () => _playedStaggerIndices.add(index),
+                child: ArticleCard(
+                  item: item,
+                  onTap: () => unawaited(_openArticleReader(item)),
+                ),
               ),
             ),
           );

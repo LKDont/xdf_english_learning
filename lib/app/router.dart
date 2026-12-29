@@ -14,6 +14,7 @@ abstract final class AppRouter {
     List<String>? orderedArticleIds,
     int? initialParagraphIdx,
     String? highlightWord,
+    String openSource = 'list',
   }) {
     return Navigator.of(context).push<T>(
       InteractiveArticleRoute<T>(
@@ -23,6 +24,7 @@ abstract final class AppRouter {
           orderedArticleIds: orderedArticleIds,
           initialParagraphIdx: initialParagraphIdx,
           highlightWord: highlightWord,
+          openSource: openSource,
         ),
       ),
     );
@@ -34,6 +36,7 @@ abstract final class AppRouter {
     required String articleId,
     ArticleRecord? initialArticle,
     List<String>? orderedArticleIds,
+    String openSource = 'next_prev',
     TO? result,
   }) {
     return Navigator.of(context).pushReplacement<T, TO>(
@@ -42,6 +45,7 @@ abstract final class AppRouter {
           articleId: articleId,
           initialArticle: initialArticle,
           orderedArticleIds: orderedArticleIds,
+          openSource: openSource,
         ),
       ),
       result: result,

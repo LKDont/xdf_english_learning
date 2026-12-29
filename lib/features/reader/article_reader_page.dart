@@ -7,6 +7,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/analytics/analytics_models.dart';
+import '../../core/analytics/analytics_providers.dart';
+import '../../core/analytics/analytics_service.dart';
+import '../../core/analytics/reading_timer.dart';
 import '../../core/animations/anim_constants.dart';
 import '../../core/animations/interactive_route.dart';
 import '../../core/animations/shimmer_box.dart';
@@ -46,6 +50,7 @@ class ArticleReaderPage extends ConsumerStatefulWidget {
     this.orderedArticleIds,
     this.initialParagraphIdx,
     this.highlightWord,
+    this.openSource = 'list',
   });
 
   final String articleId;
@@ -55,8 +60,11 @@ class ArticleReaderPage extends ConsumerStatefulWidget {
   /// 由生词本「跳回原文」传入的目标段落索引。
   final int? initialParagraphIdx;
 
-  /// 由生词本「跳回原文」传入的高亮目标词（Commit 2 接入脉冲高亮）。
+  /// 由生词本「跳回原文」传入的高亮目标词。
   final String? highlightWord;
+
+  /// 打开来源（`list` / `search` / `vocab_jump` / `next_prev`），用于 `article_open` 埋点。
+  final String openSource;
 
   @override
   ConsumerState<ArticleReaderPage> createState() => _ArticleReaderPageState();
@@ -77,12 +85,16 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   late final AnimationController _pulseController;
   late final AppLifecycleListener _lifecycleListener;
   late final ReaderRepository _readerRepo;
+  late final AnalyticsService _analyticsService;
   late final String _userId;
+  final ReadingTimer _readingTimer = ReadingTimer();
 
   Timer? _scrollDebounceTimer;
   Timer? _heartbeatTimer;
 
   bool _isLoading = true;
+  bool _articleOpenTracked = false;
+  String _lastThemeName = ReadFlowThemeMode.light.name;
   ReaderArticlePayload? _payload;
   List<String> _paragraphs = const <String>[];
   List<GlobalKey> _paragraphKeys = const <GlobalKey>[];
@@ -110,18 +122,24 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
       duration: const Duration(milliseconds: 1500),
     );
     _readerRepo = ref.read(readerRepositoryProvider);
+    _analyticsService = ref.read(analyticsServiceProvider);
     _userId = ref.read(authControllerProvider).session?.user.id ?? '';
     _scrollController.addListener(_handleScroll);
     _lifecycleListener = AppLifecycleListener(
       onResume: () {
         _isResumed = true;
+        _readingTimer.onForegroundChanged(true);
       },
       onInactive: () {
         _isResumed = false;
+        _readingTimer.onForegroundChanged(false);
+        _settleReadingDuration();
         unawaited(_flushProgress());
       },
       onPause: () {
         _isResumed = false;
+        _readingTimer.onForegroundChanged(false);
+        _settleReadingDuration();
         unawaited(_flushProgress());
       },
     );
@@ -133,6 +151,8 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   void dispose() {
     _scrollDebounceTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _readingTimer.onPageActiveChanged(false);
+    _settleReadingDuration();
     _pulseController.dispose();
     _lifecycleListener.dispose();
     _scrollController
@@ -143,6 +163,30 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     }
     _headerState.dispose();
     super.dispose();
+  }
+
+  void _settleReadingDuration() {
+    if (!(_payload?.isReady ?? false)) {
+      return;
+    }
+    final settled = _readingTimer.settle();
+    if (settled == null) {
+      return;
+    }
+    unawaited(
+      _analyticsService.track(
+        AnalyticsEventNames.readDuration,
+        <String, Object?>{
+          'article_id': widget.articleId,
+          'duration_sec': settled.durationSec,
+          'scroll_depth': double.parse(
+            settled.maxScrollDepth.toStringAsFixed(3),
+          ),
+          'is_completed': _isCompleted,
+          'theme': _lastThemeName,
+        },
+      ),
+    );
   }
 
   void _startHeartbeat() {
@@ -206,6 +250,32 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
       _isLoading = false;
     });
 
+    if (payload.isReady && article != null) {
+      _readingTimer.start(initialScrollDepth: _currentProgressRatio);
+      if (!_articleOpenTracked) {
+        _articleOpenTracked = true;
+        unawaited(
+          _analyticsService.track(
+            AnalyticsEventNames.articleOpen,
+            <String, Object?>{
+              'article_id': article.id,
+              'category': article.category,
+              'difficulty': article.difficulty,
+              'source': widget.openSource,
+            },
+          ),
+        );
+        if (isOffline && payload.status == ArticleLoadStatus.readyFromCache) {
+          unawaited(
+            _analyticsService.track(
+              AnalyticsEventNames.offlineHit,
+              <String, Object?>{'scene': 'detail', 'article_id': article.id},
+            ),
+          );
+        }
+      }
+    }
+
     if (payload.isReady && !_hasRestoredPosition) {
       _hasRestoredPosition = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -266,6 +336,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     WordToken token,
     String sentenceContext,
   ) async {
+    _readingTimer.recordInteraction();
     unawaited(HapticFeedback.selectionClick());
     final vocabRepo = ref.read(vocabularyRepositoryProvider);
     final collectedSet =
@@ -276,6 +347,14 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     }
 
     final targetNormalized = entry.hitDict ? entry.word : token.normalizedWord;
+    unawaited(
+      _analyticsService.track(AnalyticsEventNames.wordLookup, <String, Object?>{
+        'article_id': widget.articleId,
+        'word': targetNormalized,
+        'hit_dict': entry.hitDict,
+        'paragraph_idx': paragraphIdx,
+      }),
+    );
     final initiallyCollected =
         collectedSet.contains(targetNormalized) ||
         collectedSet.contains(token.normalizedWord);
@@ -314,6 +393,17 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
                   paragraphIdx: paragraphIdx,
                   sentenceContext: sentenceContext,
                 );
+                unawaited(
+                  _analyticsService.track(
+                    AnalyticsEventNames.wordCollect,
+                    <String, Object?>{
+                      'article_id': widget.articleId,
+                      'word': targetNormalized,
+                      'action': 'add',
+                      'paragraph_idx': paragraphIdx,
+                    },
+                  ),
+                );
                 return true;
               } else {
                 await vocabRepo.softDeleteWord(
@@ -326,6 +416,17 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
                     normalizedWord: token.normalizedWord,
                   );
                 }
+                unawaited(
+                  _analyticsService.track(
+                    AnalyticsEventNames.wordCollect,
+                    <String, Object?>{
+                      'article_id': widget.articleId,
+                      'word': targetNormalized,
+                      'action': 'remove',
+                      'paragraph_idx': paragraphIdx,
+                    },
+                  ),
+                );
                 return false;
               }
             },
@@ -367,6 +468,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     if (nextRatio > _currentProgressRatio || !_isCompleted) {
       _currentProgressRatio = _isCompleted ? 1.0 : nextRatio;
     }
+    _readingTimer.recordInteraction(scrollDepth: _currentProgressRatio);
     _hasDirtyProgress = true;
 
     _headerState.value = _ReaderHeaderState(
@@ -434,6 +536,16 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     final shareText =
         '${article.title}\n\n${article.summary}\n\n阅读进度：$percent% · 来自 ReadFlow';
     await Clipboard.setData(ClipboardData(text: shareText));
+    unawaited(
+      _analyticsService.track(
+        AnalyticsEventNames.articleShare,
+        <String, Object?>{
+          'article_id': article.id,
+          'channel': 'clipboard',
+          'is_offline': ref.read(connectivityProvider),
+        },
+      ),
+    );
     if (!mounted) {
       return;
     }
@@ -487,6 +599,21 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
       _isCompleted = true;
       _currentProgressRatio = 1.0;
     });
+    _readingTimer.updateScrollDepth(1.0);
+    if (summary.isFirstCompletion) {
+      final article = _payload?.article ?? widget.initialArticle;
+      unawaited(
+        _analyticsService.track(
+          AnalyticsEventNames.articleFinish,
+          <String, Object?>{
+            'article_id': widget.articleId,
+            'total_read_sec': summary.totalReadSeconds,
+            if (article != null) 'difficulty': article.difficulty,
+            if (article != null) 'word_count': article.wordCount,
+          },
+        ),
+      );
+    }
     _headerState.value = _ReaderHeaderState(
       headerOpacity: _headerState.value.headerOpacity,
       progressRatio: 1.0,
@@ -526,6 +653,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   }) async {
     _scrollDebounceTimer?.cancel();
     _currentAnchorParagraphIdx = _detectAnchorParagraphIndex();
+    _settleReadingDuration();
     await _flushProgress();
 
     final isOffline = ref.read(connectivityProvider);
@@ -560,6 +688,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(readerSettingsProvider);
+    _lastThemeName = settings.themeMode.name;
     final collectedWords =
         ref.watch(collectedWordsSetProvider).value ?? const <String>{};
     final readerTheme = buildReadFlowTheme(settings.themeMode);
@@ -570,17 +699,22 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
       data: readerTheme,
       child: Scaffold(
         backgroundColor: colors.canvas,
-        body: Stack(
-          children: <Widget>[
-            _buildScrollableContent(
-              context,
-              colors,
-              settings,
-              article,
-              collectedWords,
-            ),
-            _buildOverlayHeader(context, colors, article),
-          ],
+        body: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _readingTimer.recordInteraction(),
+          onPointerMove: (_) => _readingTimer.recordInteraction(),
+          child: Stack(
+            children: <Widget>[
+              _buildScrollableContent(
+                context,
+                colors,
+                settings,
+                article,
+                collectedWords,
+              ),
+              _buildOverlayHeader(context, colors, article),
+            ],
+          ),
         ),
       ),
     );

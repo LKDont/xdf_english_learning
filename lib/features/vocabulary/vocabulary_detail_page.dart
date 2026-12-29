@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/analytics/analytics_models.dart';
+import '../../core/analytics/analytics_providers.dart';
 import '../../core/db/offline_dictionary.dart';
 import '../articles/article_models.dart';
 import '../auth/auth_providers.dart';
@@ -51,6 +53,28 @@ class _VocabularyDetailPageState extends ConsumerState<VocabularyDetailPage> {
           userId: userId,
           normalizedWord: widget.item.normalizedWord,
         );
+    unawaited(
+      ref.read(analyticsServiceProvider).track(
+        AnalyticsEventNames.wordCollect,
+        <String, Object?>{
+          'article_id': widget.item.articleId,
+          'word': widget.item.normalizedWord,
+          'action': 'remove',
+          'paragraph_idx': widget.item.paragraphIdx,
+        },
+      ),
+    );
+    unawaited(
+      ref.read(analyticsServiceProvider).track(
+        AnalyticsEventNames.wordCollect,
+        <String, Object?>{
+          'article_id': widget.item.articleId,
+          'word': widget.item.normalizedWord,
+          'action': 'remove',
+          'paragraph_idx': widget.item.paragraphIdx,
+        },
+      ),
+    );
     if (!mounted) {
       return;
     }
@@ -72,6 +96,7 @@ class _VocabularyDetailPageState extends ConsumerState<VocabularyDetailPage> {
       articleId: widget.item.articleId,
       initialParagraphIdx: widget.item.paragraphIdx,
       highlightWord: widget.item.normalizedWord,
+      openSource: 'vocab_jump',
     );
   }
 

@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/animations/interactive_route.dart';
 import '../features/articles/article_list_page.dart';
-import '../features/auth/auth_providers.dart';
+import '../features/profile_debug/profile_page.dart';
 import '../features/vocabulary/vocabulary_list_page.dart';
 import 'theme.dart';
 
@@ -29,7 +29,7 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
           children: const <Widget>[
             ArticleListPage(),
             VocabularyListPage(),
-            _ProfileBasicTab(),
+            ProfilePage(),
           ],
         ),
         bottomNavigationBar: Container(
@@ -81,93 +81,6 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _ProfileBasicTab extends ConsumerWidget {
-  const _ProfileBasicTab();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colors = context.readFlowColors;
-    final user = ref.watch(authControllerProvider).session?.user;
-    final nickname = user?.nickname ?? 'Reader';
-    final email = user?.email ?? '';
-    final initial = nickname.isNotEmpty ? nickname[0].toUpperCase() : 'R';
-
-    return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(ReadFlowSpacing.pageHorizontal),
-        children: <Widget>[
-          Text(
-            '我的',
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-              color: colors.inkPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: <Widget>[
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: colors.primary,
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      initial,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          nickname,
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(color: colors.inkPrimary),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          email,
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(color: colors.inkSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            key: const Key('profile_logout_button'),
-            onPressed: () {
-              ref.read(authControllerProvider.notifier).logout();
-            },
-            icon: const Icon(Icons.logout_rounded, size: 18),
-            label: const Text('退出登录'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFFD64545),
-              side: BorderSide(color: colors.hairline),
-            ),
-          ),
-        ],
       ),
     );
   }

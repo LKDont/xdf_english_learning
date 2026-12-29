@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/analytics/analytics_models.dart';
+import '../../core/analytics/analytics_providers.dart';
 import '../../core/db/database_providers.dart';
 import '../../core/mock/connectivity_service.dart';
 import '../../core/mock/mock_remote_client.dart';
@@ -87,6 +89,22 @@ class AuthController extends Notifier<AuthState> {
       }
       if (session != null) {
         state = AuthState.authenticated(session);
+        if (ref.read(connectivityProvider)) {
+          unawaited(
+            ref.read(analyticsServiceProvider).track(
+              AnalyticsEventNames.offlineHit,
+              const <String, Object?>{'scene': 'auth'},
+            ),
+          );
+        }
+        if (ref.read(connectivityProvider)) {
+          unawaited(
+            ref.read(analyticsServiceProvider).track(
+              AnalyticsEventNames.offlineHit,
+              const <String, Object?>{'scene': 'auth'},
+            ),
+          );
+        }
       } else {
         state = const AuthState.unauthenticated();
       }

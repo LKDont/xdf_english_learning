@@ -88,6 +88,7 @@ class _ArticleSearchPageState extends ConsumerState<ArticleSearchPage> {
       context,
       articleId: result.item.id,
       initialArticle: result.item.article,
+      openSource: 'search',
     );
     if (!mounted) {
       return;

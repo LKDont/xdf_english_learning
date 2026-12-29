@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/analytics/analytics_models.dart';
+import '../../core/analytics/analytics_providers.dart';
+import '../../core/mock/connectivity_service.dart';
 import '../articles/article_models.dart';
 import '../auth/auth_providers.dart';
 import 'vocabulary_detail_page.dart';
@@ -23,6 +26,26 @@ class _VocabularyListPageState extends ConsumerState<VocabularyListPage> {
   final TextEditingController _searchController = TextEditingController();
   bool _showSearchBar = false;
   String _query = '';
+  bool _offlineVocabHitTracked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (ref.read(connectivityProvider) && !_offlineVocabHitTracked) {
+        _offlineVocabHitTracked = true;
+        unawaited(
+          ref.read(analyticsServiceProvider).track(
+            AnalyticsEventNames.offlineHit,
+            const <String, Object?>{'scene': 'vocab'},
+          ),
+        );
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -45,6 +68,17 @@ class _VocabularyListPageState extends ConsumerState<VocabularyListPage> {
     await ref
         .read(vocabularyRepositoryProvider)
         .softDeleteWord(userId: userId, normalizedWord: item.normalizedWord);
+    unawaited(
+      ref.read(analyticsServiceProvider).track(
+        AnalyticsEventNames.wordCollect,
+        <String, Object?>{
+          'article_id': item.articleId,
+          'word': item.normalizedWord,
+          'action': 'remove',
+          'paragraph_idx': item.paragraphIdx,
+        },
+      ),
+    );
     if (!mounted) {
       return;
     }
@@ -65,6 +99,7 @@ class _VocabularyListPageState extends ConsumerState<VocabularyListPage> {
       articleId: item.articleId,
       initialParagraphIdx: item.paragraphIdx,
       highlightWord: item.normalizedWord,
+      openSource: 'vocab_jump',
     );
   }
 

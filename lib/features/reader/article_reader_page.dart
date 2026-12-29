@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,13 +9,17 @@ import '../../app/theme.dart';
 import '../../core/animations/shimmer_box.dart';
 import '../../core/db/app_database.dart';
 import '../../core/mock/connectivity_service.dart';
+import '../../core/utils/word_tokenizer.dart';
 import '../articles/article_models.dart';
 import '../auth/auth_providers.dart';
+import '../vocabulary/vocabulary_providers.dart';
 import 'reader_models.dart';
 import 'reader_repository.dart';
 import 'reader_settings_provider.dart';
 import 'widgets/completion_celebration_dialog.dart';
+import 'widgets/interactive_paragraph.dart';
 import 'widgets/typography_settings_sheet.dart';
+import 'widgets/word_lookup_sheet.dart';
 
 /// 顶部吸顶栏与进度条局部刷新状态（通过 `ValueNotifier` 驱动，绝不触发正文 `setState`）。
 class _ReaderHeaderState {
@@ -54,7 +59,8 @@ class ArticleReaderPage extends ConsumerStatefulWidget {
   ConsumerState<ArticleReaderPage> createState() => _ArticleReaderPageState();
 }
 
-class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
+class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
+    with SingleTickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<_ReaderHeaderState> _headerState =
       ValueNotifier<_ReaderHeaderState>(
@@ -65,6 +71,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
         ),
       );
 
+  late final AnimationController _pulseController;
   late final AppLifecycleListener _lifecycleListener;
   late final ReaderRepository _readerRepo;
   late final String _userId;
@@ -76,6 +83,11 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
   ReaderArticlePayload? _payload;
   List<String> _paragraphs = const <String>[];
   List<GlobalKey> _paragraphKeys = const <GlobalKey>[];
+
+  String? _activeLookupWord;
+  int? _activeLookupParagraphIdx;
+  String? _pulseHighlightWord;
+  int? _pulseHighlightParagraphIdx;
 
   bool _isResumed = true;
   bool _hasRestoredPosition = false;
@@ -90,6 +102,10 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
   @override
   void initState() {
     super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1500),
+    );
     _readerRepo = ref.read(readerRepositoryProvider);
     _userId = ref.read(authControllerProvider).session?.user.id ?? '';
     _scrollController.addListener(_handleScroll);
@@ -114,6 +130,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
   void dispose() {
     _scrollDebounceTimer?.cancel();
     _heartbeatTimer?.cancel();
+    _pulseController.dispose();
     _lifecycleListener.dispose();
     _scrollController
       ..removeListener(_handleScroll)
@@ -216,6 +233,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
           duration: const Duration(milliseconds: 260),
           curve: Curves.easeOutCubic,
         );
+        _triggerJumpPulseIfNeeded(targetParagraph);
         return;
       }
     }
@@ -224,6 +242,100 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
       final maxExtent = _scrollController.position.maxScrollExtent;
       final clampedOffset = _currentScrollOffset.clamp(0.0, maxExtent);
       _scrollController.jumpTo(clampedOffset);
+    }
+    _triggerJumpPulseIfNeeded(widget.initialParagraphIdx);
+  }
+
+  void _triggerJumpPulseIfNeeded(int? paragraphIdx) {
+    final targetWord = widget.highlightWord?.trim();
+    if (targetWord == null || targetWord.isEmpty || !mounted) {
+      return;
+    }
+    setState(() {
+      _pulseHighlightWord = WordTokenizer.normalize(targetWord);
+      _pulseHighlightParagraphIdx = paragraphIdx;
+    });
+    unawaited(_pulseController.forward(from: 0.0));
+  }
+
+  Future<void> _handleWordLongPress(
+    int paragraphIdx,
+    WordToken token,
+    String sentenceContext,
+  ) async {
+    unawaited(HapticFeedback.selectionClick());
+    final vocabRepo = ref.read(vocabularyRepositoryProvider);
+    final collectedSet =
+        ref.read(collectedWordsSetProvider).value ?? const <String>{};
+    final entry = await vocabRepo.lookupWord(token.normalizedWord);
+    if (!mounted) {
+      return;
+    }
+
+    final targetNormalized = entry.hitDict ? entry.word : token.normalizedWord;
+    final initiallyCollected =
+        collectedSet.contains(targetNormalized) ||
+        collectedSet.contains(token.normalizedWord);
+
+    setState(() {
+      _activeLookupWord = token.normalizedWord;
+      _activeLookupParagraphIdx = paragraphIdx;
+    });
+
+    final settings = ref.read(readerSettingsProvider);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return Theme(
+          data: buildReadFlowTheme(settings.themeMode),
+          child: WordLookupSheet(
+            displayWord: token.text,
+            normalizedWord: targetNormalized,
+            entry: entry,
+            sentenceContext: sentenceContext,
+            initiallyCollected: initiallyCollected,
+            onToggleCollect: (bool nextCollected) async {
+              if (_userId.isEmpty) {
+                return false;
+              }
+              if (nextCollected) {
+                await vocabRepo.collectWord(
+                  userId: _userId,
+                  word: entry.hitDict ? entry.word : token.text,
+                  normalizedWord: targetNormalized,
+                  phonetic: entry.phonetic,
+                  meaning: entry.formattedMeaning,
+                  articleId: widget.articleId,
+                  paragraphIdx: paragraphIdx,
+                  sentenceContext: sentenceContext,
+                );
+                return true;
+              } else {
+                await vocabRepo.softDeleteWord(
+                  userId: _userId,
+                  normalizedWord: targetNormalized,
+                );
+                if (token.normalizedWord != targetNormalized) {
+                  await vocabRepo.softDeleteWord(
+                    userId: _userId,
+                    normalizedWord: token.normalizedWord,
+                  );
+                }
+                return false;
+              }
+            },
+          ),
+        );
+      },
+    );
+
+    if (mounted) {
+      setState(() {
+        _activeLookupWord = null;
+        _activeLookupParagraphIdx = null;
+      });
     }
   }
 
@@ -448,6 +560,8 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(readerSettingsProvider);
+    final collectedWords =
+        ref.watch(collectedWordsSetProvider).value ?? const <String>{};
     final readerTheme = buildReadFlowTheme(settings.themeMode);
     final colors = ReadFlowColors.forMode(settings.themeMode);
     final article = _payload?.article ?? widget.initialArticle;
@@ -458,7 +572,13 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
         backgroundColor: colors.canvas,
         body: Stack(
           children: <Widget>[
-            _buildScrollableContent(context, colors, settings, article),
+            _buildScrollableContent(
+              context,
+              colors,
+              settings,
+              article,
+              collectedWords,
+            ),
             _buildOverlayHeader(context, colors, article),
           ],
         ),
@@ -471,6 +591,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
     ReadFlowColors colors,
     ReaderSettings settings,
     ArticleRecord? article,
+    Set<String> collectedWords,
   ) {
     final status = _payload?.status;
 
@@ -562,17 +683,69 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage> {
                   _buildOfflineUncachedCard(context, colors, '未找到对应文章内容')
                 else ...<Widget>[
                   ...List<Widget>.generate(_paragraphs.length, (int index) {
+                    final bodyStyle = ReadFlowTypography.readerBodyStyle(
+                      color: colors.inkPrimary,
+                      fontSize: settings.fontSize,
+                      lineHeight: settings.lineHeight,
+                    );
+                    final isPulseTarget =
+                        _pulseHighlightWord != null &&
+                        (_pulseHighlightParagraphIdx == null ||
+                            _pulseHighlightParagraphIdx == index);
+                    final activeWordForPara = _activeLookupParagraphIdx == index
+                        ? _activeLookupWord
+                        : null;
+
+                    Widget paragraphWidget;
+                    if (isPulseTarget) {
+                      paragraphWidget = AnimatedBuilder(
+                        animation: _pulseController,
+                        builder: (BuildContext context, Widget? child) {
+                          final pulse = _pulseController.isAnimating
+                              ? math
+                                    .sin(_pulseController.value * math.pi * 2)
+                                    .abs()
+                              : 0.0;
+                          return InteractiveParagraph(
+                            paragraph: _paragraphs[index],
+                            paragraphIndex: index,
+                            textStyle: bodyStyle,
+                            collectedWords: collectedWords,
+                            activeLookupWord: activeWordForPara,
+                            pulseHighlightWord: _pulseHighlightWord,
+                            pulseValue: pulse,
+                            onWordLongPress:
+                                (WordToken token, String sentence) {
+                                  unawaited(
+                                    _handleWordLongPress(
+                                      index,
+                                      token,
+                                      sentence,
+                                    ),
+                                  );
+                                },
+                          );
+                        },
+                      );
+                    } else {
+                      paragraphWidget = InteractiveParagraph(
+                        paragraph: _paragraphs[index],
+                        paragraphIndex: index,
+                        textStyle: bodyStyle,
+                        collectedWords: collectedWords,
+                        activeLookupWord: activeWordForPara,
+                        onWordLongPress: (WordToken token, String sentence) {
+                          unawaited(
+                            _handleWordLongPress(index, token, sentence),
+                          );
+                        },
+                      );
+                    }
+
                     return Padding(
                       key: _paragraphKeys[index],
                       padding: const EdgeInsets.only(bottom: 18),
-                      child: Text(
-                        _paragraphs[index],
-                        style: ReadFlowTypography.readerBodyStyle(
-                          color: colors.inkPrimary,
-                          fontSize: settings.fontSize,
-                          lineHeight: settings.lineHeight,
-                        ),
-                      ),
+                      child: paragraphWidget,
                     );
                   }),
                   const SizedBox(height: 12),

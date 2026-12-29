@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../features/articles/article_list_page.dart';
 import '../features/auth/auth_providers.dart';
+import '../features/vocabulary/vocabulary_list_page.dart';
 import 'theme.dart';
 
 /// ReadFlow 主导航壳（IndexedStack + 底部 3 Tab：阅读 / 生词本 / 我的）。
@@ -25,7 +26,7 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
         index: _currentIndex,
         children: const <Widget>[
           ArticleListPage(),
-          _VocabularyPlaceholderTab(),
+          VocabularyListPage(),
           _ProfileBasicTab(),
         ],
       ),
@@ -70,44 +71,6 @@ class _MainShellPageState extends ConsumerState<MainShellPage> {
               label: '我的',
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _VocabularyPlaceholderTab extends StatelessWidget {
-  const _VocabularyPlaceholderTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.readFlowColors;
-    return SafeArea(
-      child: Padding(
-        padding: ReadFlowSpacing.pageHorizontalInsets,
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                Icons.bookmark_border_rounded,
-                size: 40,
-                color: colors.inkSecondary,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '生词本',
-                style: Theme.of(context).textTheme.titleLarge
-                    ?.copyWith(color: colors.inkPrimary),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '阅读时收藏的重点词汇将汇总在这里',
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: colors.inkSecondary),
-              ),
-            ],
-          ),
         ),
       ),
     );

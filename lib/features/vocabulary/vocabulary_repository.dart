@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/db/app_database.dart';
 import '../../core/db/offline_dictionary.dart';
+import '../../core/mock/mock_remote_client.dart';
 import '../../core/utils/word_tokenizer.dart';
 import 'vocabulary_models.dart';
 
@@ -69,6 +72,13 @@ class VocabularyRepository {
       return;
     }
 
+    final nowMs = _clock().millisecondsSinceEpoch;
+    final existing = await _findVocabularyRecord(
+      userId: userId,
+      normalizedWord: normalized,
+    );
+    final baseVersion = existing?.version ?? 0;
+
     await db.upsertVocabulary(
       id: _uuid.v4(),
       userId: userId,
@@ -79,22 +89,104 @@ class VocabularyRepository {
       articleId: articleId,
       paragraphIdx: paragraphIdx,
       sentenceContext: sentenceContext.trim(),
-      nowMs: _clock().millisecondsSinceEpoch,
+      nowMs: nowMs,
     );
+
+    final updated = await _findVocabularyRecord(
+      userId: userId,
+      normalizedWord: normalized,
+    );
+    if (updated != null) {
+      await _enqueueVocabularySync(
+        updated,
+        operation: 'upsert',
+        baseVersion: baseVersion,
+        nowMs: nowMs,
+      );
+    }
   }
 
-  /// 软删除指定生词（写入 `deleted_at` 墓碑并递增版本号）。
+  /// 软删除指定生词（写入 `deleted_at` 墓碑并递增版本号，同时入队待同步）。
   Future<int> softDeleteWord({
     required String userId,
     required String normalizedWord,
   }) async {
-    if (userId.isEmpty || normalizedWord.trim().isEmpty) {
+    final normalized = normalizedWord.trim().toLowerCase();
+    if (userId.isEmpty || normalized.isEmpty) {
       return 0;
     }
-    return db.softDeleteVocabulary(
+    final nowMs = _clock().millisecondsSinceEpoch;
+    final existing = await _findVocabularyRecord(
       userId: userId,
-      normalizedWord: normalizedWord.trim().toLowerCase(),
-      deletedAtMs: _clock().millisecondsSinceEpoch,
+      normalizedWord: normalized,
+    );
+    final baseVersion = existing?.version ?? 0;
+
+    final affected = await db.softDeleteVocabulary(
+      userId: userId,
+      normalizedWord: normalized,
+      deletedAtMs: nowMs,
+    );
+
+    if (affected > 0) {
+      final updated = await _findVocabularyRecord(
+        userId: userId,
+        normalizedWord: normalized,
+      );
+      if (updated != null) {
+        await _enqueueVocabularySync(
+          updated,
+          operation: 'delete',
+          baseVersion: baseVersion,
+          nowMs: nowMs,
+        );
+      }
+    }
+    return affected;
+  }
+
+  Future<VocabularyRecord?> _findVocabularyRecord({
+    required String userId,
+    required String normalizedWord,
+  }) {
+    return (db.select(db.vocabulary)..where(
+          (tbl) =>
+              tbl.userId.equals(userId) &
+              tbl.normalizedWord.equals(normalizedWord),
+        ))
+        .getSingleOrNull();
+  }
+
+  Future<void> _enqueueVocabularySync(
+    VocabularyRecord record, {
+    required String operation,
+    required int baseVersion,
+    required int nowMs,
+  }) {
+    final payload = RemoteVocabularyPayload(
+      id: record.id,
+      userId: record.userId,
+      word: record.word,
+      normalizedWord: record.normalizedWord,
+      phonetic: record.phonetic,
+      meaning: record.meaning,
+      articleId: record.articleId,
+      paragraphIdx: record.paragraphIdx,
+      sentenceContext: record.sentenceContext,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      deletedAt: record.deletedAt,
+      version: record.version,
+    );
+    return db.enqueueSyncOutbox(
+      id: _uuid.v4(),
+      userId: record.userId,
+      entityType: 'vocabulary',
+      entityKey: record.normalizedWord,
+      operation: operation,
+      payloadJson: jsonEncode(payload.toJson()),
+      baseVersion: baseVersion,
+      nowMs: nowMs,
     );
   }
 

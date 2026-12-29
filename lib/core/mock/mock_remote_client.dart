@@ -78,6 +78,143 @@ class RemoteArticleDetail {
   final int updatedAt;
 }
 
+/// 远端阅读进度同步载荷。
+class RemoteReadingProgressPayload {
+  const RemoteReadingProgressPayload({
+    required this.userId,
+    required this.articleId,
+    required this.progressRatio,
+    required this.scrollOffset,
+    required this.anchorParagraphIdx,
+    required this.isCompleted,
+    required this.completedAt,
+    required this.totalReadSeconds,
+    required this.lastReadAt,
+    required this.version,
+  });
+
+  factory RemoteReadingProgressPayload.fromJson(Map<String, dynamic> json) {
+    return RemoteReadingProgressPayload(
+      userId: json['user_id'] as String,
+      articleId: json['article_id'] as String,
+      progressRatio: (json['progress_ratio'] as num).toDouble(),
+      scrollOffset: (json['scroll_offset'] as num).toDouble(),
+      anchorParagraphIdx: json['anchor_paragraph_idx'] as int? ?? 0,
+      isCompleted: json['is_completed'] as int? ?? 0,
+      completedAt: json['completed_at'] as int?,
+      totalReadSeconds: json['total_read_seconds'] as int? ?? 0,
+      lastReadAt: json['last_read_at'] as int,
+      version: json['version'] as int? ?? 1,
+    );
+  }
+
+  final String userId;
+  final String articleId;
+  final double progressRatio;
+  final double scrollOffset;
+  final int anchorParagraphIdx;
+  final int isCompleted;
+  final int? completedAt;
+  final int totalReadSeconds;
+  final int lastReadAt;
+  final int version;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'user_id': userId,
+      'article_id': articleId,
+      'progress_ratio': progressRatio,
+      'scroll_offset': scrollOffset,
+      'anchor_paragraph_idx': anchorParagraphIdx,
+      'is_completed': isCompleted,
+      'completed_at': completedAt,
+      'total_read_seconds': totalReadSeconds,
+      'last_read_at': lastReadAt,
+      'version': version,
+    };
+  }
+}
+
+/// 远端生词本同步载荷（保留软删除墓碑时间戳 `deletedAt`）。
+class RemoteVocabularyPayload {
+  const RemoteVocabularyPayload({
+    required this.id,
+    required this.userId,
+    required this.word,
+    required this.normalizedWord,
+    required this.phonetic,
+    required this.meaning,
+    required this.articleId,
+    required this.paragraphIdx,
+    required this.sentenceContext,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.deletedAt,
+    required this.version,
+  });
+
+  factory RemoteVocabularyPayload.fromJson(Map<String, dynamic> json) {
+    return RemoteVocabularyPayload(
+      id: json['id'] as String,
+      userId: json['user_id'] as String,
+      word: json['word'] as String,
+      normalizedWord: json['normalized_word'] as String,
+      phonetic: json['phonetic'] as String? ?? '',
+      meaning: json['meaning'] as String,
+      articleId: json['article_id'] as String,
+      paragraphIdx: json['paragraph_idx'] as int? ?? 0,
+      sentenceContext: json['sentence_context'] as String? ?? '',
+      createdAt: json['created_at'] as int,
+      updatedAt: json['updated_at'] as int,
+      deletedAt: json['deleted_at'] as int?,
+      version: json['version'] as int? ?? 1,
+    );
+  }
+
+  final String id;
+  final String userId;
+  final String word;
+  final String normalizedWord;
+  final String phonetic;
+  final String meaning;
+  final String articleId;
+  final int paragraphIdx;
+  final String sentenceContext;
+  final int createdAt;
+  final int updatedAt;
+  final int? deletedAt;
+  final int version;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'user_id': userId,
+      'word': word,
+      'normalized_word': normalizedWord,
+      'phonetic': phonetic,
+      'meaning': meaning,
+      'article_id': articleId,
+      'paragraph_idx': paragraphIdx,
+      'sentence_context': sentenceContext,
+      'created_at': createdAt,
+      'updated_at': updatedAt,
+      'deleted_at': deletedAt,
+      'version': version,
+    };
+  }
+}
+
+/// 远端单实体同步响应（若存在版本冲突则返回远端快照供引擎合并）。
+class RemoteSyncResult<T> {
+  const RemoteSyncResult({
+    required this.hadConflict,
+    required this.serverState,
+  });
+
+  final bool hadConflict;
+  final T serverState;
+}
+
 /// 远端数据源抽象接口（业务层仅依赖该抽象，便于替换真实后端）。
 abstract class RemoteDataSource {
   Future<List<RemoteArticleMeta>> fetchArticleCatalog({required String token});
@@ -87,8 +224,22 @@ abstract class RemoteDataSource {
     required String articleId,
   });
 
-  /// 模拟后台更新某篇文章版本与正文，用于验证版本号缓存失效拉新机制。
-  void bumpArticleRemoteVersion(String articleId, {String? appendedNote});
+  /// 同步单条阅读进度至远端；若远端版本高于 `baseVersion` 则返回冲突与远端快照。
+  Future<RemoteSyncResult<RemoteReadingProgressPayload>> syncReadingProgress({
+    required String token,
+    required RemoteReadingProgressPayload payload,
+    required int baseVersion,
+  });
+
+  /// 同步单条生词记录至远端；若远端版本高于 `baseVersion` 则返回冲突与远端快照。
+  Future<RemoteSyncResult<RemoteVocabularyPayload>> syncVocabulary({
+    required String token,
+    required RemoteVocabularyPayload payload,
+    required int baseVersion,
+  });
+
+  /// 模拟后台更新某篇文章版本与正文，用于验证版本号缓存失效拉新机制，返回新版本号。
+  int bumpArticleRemoteVersion(String articleId, {String? appendedNote});
 }
 
 /// 零后端本地 Mock 远端数据源实现。
@@ -111,6 +262,44 @@ class MockRemoteDataSource implements RemoteDataSource {
 
   final Map<String, int> _versionDelta = <String, int>{};
   final Map<String, List<String>> _appendedNotes = <String, List<String>>{};
+  final Map<String, RemoteReadingProgressPayload> _remoteProgress =
+      <String, RemoteReadingProgressPayload>{};
+  final Map<String, RemoteVocabularyPayload> _remoteVocabulary =
+      <String, RemoteVocabularyPayload>{};
+
+  static String _progressKey(String userId, String articleId) =>
+      '$userId::$articleId';
+
+  static String _vocabKey(String userId, String normalizedWord) =>
+      '$userId::${normalizedWord.trim().toLowerCase()}';
+
+  /// 供测试或调试注入模拟云端阅读进度快照，用于触发版本冲突合并。
+  void seedRemoteReadingProgress(RemoteReadingProgressPayload snapshot) {
+    _remoteProgress[_progressKey(snapshot.userId, snapshot.articleId)] =
+        snapshot;
+  }
+
+  /// 供测试或调试注入模拟云端生词本快照，用于触发 LWW 与墓碑冲突合并。
+  void seedRemoteVocabulary(RemoteVocabularyPayload snapshot) {
+    _remoteVocabulary[_vocabKey(snapshot.userId, snapshot.normalizedWord)] =
+        snapshot;
+  }
+
+  /// 读取模拟云端最新阅读进度快照（便于单测断言两端收敛）。
+  RemoteReadingProgressPayload? peekRemoteReadingProgress(
+    String userId,
+    String articleId,
+  ) {
+    return _remoteProgress[_progressKey(userId, articleId)];
+  }
+
+  /// 读取模拟云端最新生词快照（便于单测断言两端收敛）。
+  RemoteVocabularyPayload? peekRemoteVocabulary(
+    String userId,
+    String normalizedWord,
+  ) {
+    return _remoteVocabulary[_vocabKey(userId, normalizedWord)];
+  }
 
   void _ensureOnline() {
     if (isOffline()) {
@@ -209,12 +398,66 @@ class MockRemoteDataSource implements RemoteDataSource {
   }
 
   @override
-  void bumpArticleRemoteVersion(String articleId, {String? appendedNote}) {
+  Future<RemoteSyncResult<RemoteReadingProgressPayload>> syncReadingProgress({
+    required String token,
+    required RemoteReadingProgressPayload payload,
+    required int baseVersion,
+  }) async {
+    _ensureOnline();
+    _authorize(token);
+    await _simulateLatency();
+
+    final key = _progressKey(payload.userId, payload.articleId);
+    final existing = _remoteProgress[key];
+    if (existing != null && existing.version > baseVersion) {
+      return RemoteSyncResult<RemoteReadingProgressPayload>(
+        hadConflict: true,
+        serverState: existing,
+      );
+    }
+
+    _remoteProgress[key] = payload;
+    return RemoteSyncResult<RemoteReadingProgressPayload>(
+      hadConflict: false,
+      serverState: payload,
+    );
+  }
+
+  @override
+  Future<RemoteSyncResult<RemoteVocabularyPayload>> syncVocabulary({
+    required String token,
+    required RemoteVocabularyPayload payload,
+    required int baseVersion,
+  }) async {
+    _ensureOnline();
+    _authorize(token);
+    await _simulateLatency();
+
+    final key = _vocabKey(payload.userId, payload.normalizedWord);
+    final existing = _remoteVocabulary[key];
+    if (existing != null && existing.version > baseVersion) {
+      return RemoteSyncResult<RemoteVocabularyPayload>(
+        hadConflict: true,
+        serverState: existing,
+      );
+    }
+
+    _remoteVocabulary[key] = payload;
+    return RemoteSyncResult<RemoteVocabularyPayload>(
+      hadConflict: false,
+      serverState: payload,
+    );
+  }
+
+  @override
+  int bumpArticleRemoteVersion(String articleId, {String? appendedNote}) {
     final nextDelta = (_versionDelta[articleId] ?? 0) + 1;
     _versionDelta[articleId] = nextDelta;
+    final nextVersion = 1 + nextDelta;
     final note =
         appendedNote ??
-        'Editor\'s revision note (v${1 + nextDelta}): Additional context added for close reading.';
+        'Editor\'s revision note (v$nextVersion): Additional context added for close reading.';
     _appendedNotes.putIfAbsent(articleId, () => <String>[]).add(note);
+    return nextVersion;
   }
 }

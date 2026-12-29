@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/db/app_database.dart';
 import '../../core/db/database_providers.dart';
@@ -12,13 +15,16 @@ class ReaderRepository {
   ReaderRepository({
     required this.db,
     required this.remote,
+    Uuid? uuid,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _uuid = uuid ?? const Uuid(),
+       _clock = clock ?? DateTime.now;
 
   static const String offlineUncachedTip = '当前处于离线模式，该文章尚未缓存正文，联网打开后即可离线阅读';
 
   final AppDatabase db;
   final RemoteDataSource remote;
+  final Uuid _uuid;
   final DateTime Function() _clock;
 
   /// 加载文章详情：缓存命中优先、在线按需拉取/版本更新、离线未缓存优雅降级。
@@ -153,7 +159,8 @@ class ReaderRepository {
         existing != null && existing.totalReadSeconds > totalReadSeconds
         ? existing.totalReadSeconds
         : totalReadSeconds;
-    final nextVersion = (existing?.version ?? 0) + 1;
+    final baseVersion = existing?.version ?? 0;
+    final nextVersion = baseVersion + 1;
 
     await db.upsertReadingProgress(
       userId: userId,
@@ -169,7 +176,9 @@ class ReaderRepository {
       syncStatus: 'dirty',
     );
 
-    return (await _findProgress(userId: userId, articleId: articleId))!;
+    final saved = (await _findProgress(userId: userId, articleId: articleId))!;
+    await _enqueueProgressSync(saved, baseVersion: baseVersion, nowMs: nowMs);
+    return saved;
   }
 
   /// 主动点击「阅读完成」：置 `progress_ratio = 1.0`、`is_completed = 1`，
@@ -193,7 +202,8 @@ class ReaderRepository {
         existing != null && existing.totalReadSeconds > totalReadSeconds
         ? existing.totalReadSeconds
         : totalReadSeconds;
-    final nextVersion = (existing?.version ?? 0) + 1;
+    final baseVersion = existing?.version ?? 0;
+    final nextVersion = baseVersion + 1;
 
     await db.upsertReadingProgress(
       userId: userId,
@@ -208,6 +218,11 @@ class ReaderRepository {
       version: nextVersion,
       syncStatus: 'dirty',
     );
+
+    final saved = await _findProgress(userId: userId, articleId: articleId);
+    if (saved != null) {
+      await _enqueueProgressSync(saved, baseVersion: baseVersion, nowMs: nowMs);
+    }
 
     final vocabCountRow = await db
         .customSelect(
@@ -246,6 +261,35 @@ class ReaderRepository {
       streakDays: streakDays,
       isFirstCompletion: isFirstCompletion,
       nextArticleId: nextArticleId,
+    );
+  }
+
+  Future<void> _enqueueProgressSync(
+    ReadingProgressRecord record, {
+    required int baseVersion,
+    required int nowMs,
+  }) {
+    final payload = RemoteReadingProgressPayload(
+      userId: record.userId,
+      articleId: record.articleId,
+      progressRatio: record.progressRatio,
+      scrollOffset: record.scrollOffset,
+      anchorParagraphIdx: record.anchorParagraphIdx,
+      isCompleted: record.isCompleted,
+      completedAt: record.completedAt,
+      totalReadSeconds: record.totalReadSeconds,
+      lastReadAt: record.lastReadAt,
+      version: record.version,
+    );
+    return db.enqueueSyncOutbox(
+      id: _uuid.v4(),
+      userId: record.userId,
+      entityType: 'reading_progress',
+      entityKey: record.articleId,
+      operation: 'upsert',
+      payloadJson: jsonEncode(payload.toJson()),
+      baseVersion: baseVersion,
+      nowMs: nowMs,
     );
   }
 

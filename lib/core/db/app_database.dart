@@ -389,4 +389,91 @@ class AppDatabase extends _$AppDatabase {
       ),
     );
   }
+
+  /// 按 `(user_id, entity_type, entity_key)` 幂等入队或合并更新待同步变更。
+  ///
+  /// 若该实体已有 `pending` 记录，保留首次离线变更时的 `base_version` 以便联网同步时准确检测远端冲突。
+  Future<void> enqueueSyncOutbox({
+    required String id,
+    required String userId,
+    required String entityType,
+    required String entityKey,
+    required String operation,
+    required String payloadJson,
+    required int baseVersion,
+    int? nowMs,
+  }) async {
+    final timestamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    await transaction(() async {
+      final existing =
+          await (select(syncOutbox)..where(
+                (tbl) =>
+                    tbl.userId.equals(userId) &
+                    tbl.entityType.equals(entityType) &
+                    tbl.entityKey.equals(entityKey) &
+                    tbl.status.equals('pending'),
+              ))
+              .getSingleOrNull();
+
+      if (existing != null) {
+        await (update(
+          syncOutbox,
+        )..where((tbl) => tbl.id.equals(existing.id))).write(
+          SyncOutboxCompanion(
+            operation: Value<String>(operation),
+            payloadJson: Value<String>(payloadJson),
+            retryCount: const Value<int>(0),
+            createdAt: Value<int>(timestamp),
+          ),
+        );
+      } else {
+        await into(syncOutbox).insert(
+          SyncOutboxCompanion.insert(
+            id: id,
+            userId: userId,
+            entityType: entityType,
+            entityKey: entityKey,
+            operation: operation,
+            payloadJson: payloadJson,
+            baseVersion: baseVersion,
+            status: const Value<String>('pending'),
+            retryCount: const Value<int>(0),
+            createdAt: timestamp,
+          ),
+        );
+      }
+    });
+  }
+
+  /// 实时监听指定用户的待同步出队条数。
+  Stream<int> watchPendingSyncCount(String userId) {
+    if (userId.isEmpty) {
+      return Stream<int>.value(0);
+    }
+    return customSelect(
+      '''
+      SELECT COUNT(*) AS cnt
+      FROM sync_outbox
+      WHERE user_id = ? AND status = 'pending'
+      ''',
+      variables: <Variable<Object>>[Variable.withString(userId)],
+      readsFrom: <ResultSetImplementation<dynamic, dynamic>>{syncOutbox},
+    ).watchSingle().map((QueryRow row) => row.read<int>('cnt'));
+  }
+
+  /// 查询指定用户的待同步出队条数。
+  Future<int> countPendingSyncOutbox(String userId) async {
+    if (userId.isEmpty) {
+      return 0;
+    }
+    final row = await customSelect(
+      '''
+      SELECT COUNT(*) AS cnt
+      FROM sync_outbox
+      WHERE user_id = ? AND status = 'pending'
+      ''',
+      variables: <Variable<Object>>[Variable.withString(userId)],
+    ).getSingle();
+    return row.read<int>('cnt');
+  }
 }

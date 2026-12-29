@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -51,19 +52,58 @@ class AuthRepository {
     return _emailPattern.hasMatch(email.trim());
   }
 
+  Future<SharedPreferences?> _tryGetPrefs() async {
+    try {
+      return await _prefsFactory();
+    } on Object catch (error, stackTrace) {
+      debugPrint(
+        'AuthRepository: SharedPreferences unavailable ($error)\n$stackTrace',
+      );
+      return null;
+    }
+  }
+
+  Future<void> _trySaveToken(String token) async {
+    final prefs = await _tryGetPrefs();
+    if (prefs == null) {
+      return;
+    }
+    try {
+      await prefs.setString(tokenPrefKey, token);
+    } on Object catch (error, stackTrace) {
+      debugPrint(
+        'AuthRepository: Failed to persist token ($error)\n$stackTrace',
+      );
+    }
+  }
+
+  Future<void> _tryRemoveToken([SharedPreferences? existingPrefs]) async {
+    final prefs = existingPrefs ?? await _tryGetPrefs();
+    if (prefs == null) {
+      return;
+    }
+    try {
+      await prefs.remove(tokenPrefKey);
+    } on Object catch (error, stackTrace) {
+      debugPrint(
+        'AuthRepository: Failed to remove token ($error)\n$stackTrace',
+      );
+    }
+  }
+
   /// 冷启动初始化：先完成单事务幂等种子导入，再尝试从本地 KV 恢复登录态。
   Future<AuthSession?> restoreSession({AssetBundle? bundle}) async {
-    final prefs = await _prefsFactory();
+    final prefs = await _tryGetPrefs();
     await SeedLoader.ensureSeeded(db, prefs: prefs, bundle: bundle);
 
-    final savedToken = prefs.getString(tokenPrefKey);
+    final savedToken = prefs?.getString(tokenPrefKey);
     if (savedToken == null || savedToken.trim().isEmpty) {
       return null;
     }
 
     final verification = tokenService.verifyToken(savedToken, now: _clock());
     if (!verification.isValid) {
-      await prefs.remove(tokenPrefKey);
+      await _tryRemoveToken(prefs);
       return null;
     }
 
@@ -72,7 +112,7 @@ class AuthRepository {
       db.users,
     )..where((tbl) => tbl.id.equals(userId))).getSingleOrNull();
     if (user == null) {
-      await prefs.remove(tokenPrefKey);
+      await _tryRemoveToken(prefs);
       return null;
     }
 
@@ -113,8 +153,7 @@ class AuthRepository {
       email: user.email,
       now: _clock(),
     );
-    final prefs = await _prefsFactory();
-    await prefs.setString(tokenPrefKey, token);
+    await _trySaveToken(token);
 
     return AuthSession(user: user, token: token);
   }
@@ -142,30 +181,11 @@ class AuthRepository {
       throw const AuthException('两次输入的密码不一致');
     }
 
-    final existing = await (db.select(
-      db.users,
-    )..where((tbl) => tbl.email.equals(normalizedEmail))).getSingleOrNull();
-    if (existing != null) {
-      throw const AuthException('该邮箱已被注册，请直接登录');
-    }
-
+    final now = _clock();
     final userId = _uuid.v4();
     final salt = PasswordHasher.generateSalt();
     final passwordHash = PasswordHasher.hashPassword(password, salt);
-    final createdAt = _clock().millisecondsSinceEpoch;
-
-    await db
-        .into(db.users)
-        .insert(
-          UsersCompanion.insert(
-            id: userId,
-            email: normalizedEmail,
-            passwordHash: passwordHash,
-            salt: salt,
-            nickname: trimmedNickname,
-            createdAt: createdAt,
-          ),
-        );
+    final createdAt = now.millisecondsSinceEpoch;
 
     final user = UserRecord(
       id: userId,
@@ -176,20 +196,52 @@ class AuthRepository {
       createdAt: createdAt,
     );
 
+    // 预先签发 Token（纯计算无副作用），避免用户落库后因签发步骤异常留下脏数据。
     final token = tokenService.issueToken(
       userId: user.id,
       email: user.email,
-      now: _clock(),
+      now: now,
     );
-    final prefs = await _prefsFactory();
-    await prefs.setString(tokenPrefKey, token);
+
+    try {
+      await db.transaction(() async {
+        final existing = await (db.select(
+          db.users,
+        )..where((tbl) => tbl.email.equals(normalizedEmail))).getSingleOrNull();
+        if (existing != null) {
+          throw const AuthException('该邮箱已被注册，请直接登录');
+        }
+
+        await db
+            .into(db.users)
+            .insert(
+              UsersCompanion.insert(
+                id: userId,
+                email: normalizedEmail,
+                passwordHash: passwordHash,
+                salt: salt,
+                nickname: trimmedNickname,
+                createdAt: createdAt,
+              ),
+            );
+      });
+    } on AuthException {
+      rethrow;
+    } on Object catch (error) {
+      final msg = error.toString().toLowerCase();
+      if (msg.contains('unique') && msg.contains('users.email')) {
+        throw const AuthException('该邮箱已被注册，请直接登录');
+      }
+      rethrow;
+    }
+
+    await _trySaveToken(token);
 
     return AuthSession(user: user, token: token);
   }
 
   /// 退出登录：仅清理持久化 Token，完整保留用户本地学习数据。
   Future<void> logout() async {
-    final prefs = await _prefsFactory();
-    await prefs.remove(tokenPrefKey);
+    await _tryRemoveToken();
   }
 }

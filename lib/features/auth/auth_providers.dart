@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/db/database_providers.dart';
@@ -89,7 +90,8 @@ class AuthController extends Notifier<AuthState> {
       } else {
         state = const AuthState.unauthenticated();
       }
-    } on Object {
+    } on Object catch (error, stackTrace) {
+      debugPrint('AuthController.bootstrap failed: $error\n$stackTrace');
       if (_disposed) {
         return;
       }
@@ -98,6 +100,9 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<bool> login({required String email, required String password}) async {
+    if (state.isSubmitting) {
+      return false;
+    }
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final session = await ref
@@ -113,7 +118,8 @@ class AuthController extends Notifier<AuthState> {
         state = AuthState.unauthenticated(errorMessage: e.message);
       }
       return false;
-    } on Object {
+    } on Object catch (error, stackTrace) {
+      debugPrint('AuthController.login failed: $error\n$stackTrace');
       if (!_disposed) {
         state = const AuthState.unauthenticated(errorMessage: '登录失败，请稍后重试');
       }
@@ -127,6 +133,9 @@ class AuthController extends Notifier<AuthState> {
     required String password,
     required String confirmPassword,
   }) async {
+    if (state.isSubmitting) {
+      return false;
+    }
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final session = await ref
@@ -147,7 +156,8 @@ class AuthController extends Notifier<AuthState> {
         state = AuthState.unauthenticated(errorMessage: e.message);
       }
       return false;
-    } on Object {
+    } on Object catch (error, stackTrace) {
+      debugPrint('AuthController.register failed: $error\n$stackTrace');
       if (!_disposed) {
         state = const AuthState.unauthenticated(errorMessage: '注册失败，请稍后重试');
       }

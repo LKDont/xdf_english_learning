@@ -246,10 +246,18 @@ class ArticleRepository {
         .toList(growable: false);
   }
 
+  Future<SharedPreferences?> _tryGetPrefs() async {
+    try {
+      return await _prefsFactory();
+    } on Object {
+      return null;
+    }
+  }
+
   /// 读取持久化搜索历史（最多 10 条）。
   Future<List<String>> loadSearchHistory() async {
-    final prefs = await _prefsFactory();
-    final raw = prefs.getStringList(searchHistoryPrefKey) ?? const <String>[];
+    final prefs = await _tryGetPrefs();
+    final raw = prefs?.getStringList(searchHistoryPrefKey) ?? const <String>[];
     return raw.take(maxSearchHistory).toList(growable: false);
   }
 
@@ -259,32 +267,38 @@ class ArticleRepository {
     if (trimmed.isEmpty) {
       return loadSearchHistory();
     }
-    final prefs = await _prefsFactory();
+    final prefs = await _tryGetPrefs();
     final current = List<String>.from(
-      prefs.getStringList(searchHistoryPrefKey) ?? const <String>[],
+      prefs?.getStringList(searchHistoryPrefKey) ?? const <String>[],
     );
     current.removeWhere((item) => item.toLowerCase() == trimmed.toLowerCase());
     current.insert(0, trimmed);
     final updated = current.take(maxSearchHistory).toList(growable: false);
-    await prefs.setStringList(searchHistoryPrefKey, updated);
+    if (prefs != null) {
+      await prefs.setStringList(searchHistoryPrefKey, updated);
+    }
     return updated;
   }
 
   /// 删除单条搜索历史。
   Future<List<String>> removeSearchHistory(String keyword) async {
-    final prefs = await _prefsFactory();
+    final prefs = await _tryGetPrefs();
     final current = List<String>.from(
-      prefs.getStringList(searchHistoryPrefKey) ?? const <String>[],
+      prefs?.getStringList(searchHistoryPrefKey) ?? const <String>[],
     );
     current.removeWhere((item) => item.toLowerCase() == keyword.toLowerCase());
-    await prefs.setStringList(searchHistoryPrefKey, current);
+    if (prefs != null) {
+      await prefs.setStringList(searchHistoryPrefKey, current);
+    }
     return current;
   }
 
   /// 一键清空全部搜索历史。
   Future<void> clearSearchHistory() async {
-    final prefs = await _prefsFactory();
-    await prefs.remove(searchHistoryPrefKey);
+    final prefs = await _tryGetPrefs();
+    if (prefs != null) {
+      await prefs.remove(searchHistoryPrefKey);
+    }
   }
 
   static ArticleWithProgress _mapRow(QueryRow row) {

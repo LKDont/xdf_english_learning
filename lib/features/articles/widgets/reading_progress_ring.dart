@@ -8,7 +8,7 @@ import '../../../core/animations/anim_constants.dart';
 /// 圆形阅读进度环（纯色零渐变 + 240ms 平滑插值 + 等宽数字）。
 ///
 /// - `0% ~ 99%`（未完读）：暖琥珀橘 `#E8833A` 进度弧 + 居中百分比；
-/// - `100%`（`isCompleted == true` 且 `progressRatio >= 1.0`）：松石绿 `#2E9E76` 满环 + 对勾。
+/// - `100%`（`isCompleted == true` 且 `progressRatio >= 1.0`）：松石绿 `#2E9E76` 满环 + 居中 `100%`。
 class ReadingProgressRing extends StatelessWidget {
   const ReadingProgressRing({
     super.key,
@@ -51,40 +51,21 @@ class ReadingProgressRing extends StatelessWidget {
                 strokeWidth: strokeWidth,
               ),
               child: Center(
-                child: showCompletedStyle
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            '100%',
-                            style: ReadFlowTypography.tabularFigures(
-                              TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                color: colors.success,
-                                height: 1.05,
-                              ),
-                            ),
-                          ),
-                          Icon(
-                            Icons.check_rounded,
-                            size: 13,
-                            color: colors.success,
-                          ),
-                        ],
-                      )
-                    : Text(
-                        '$percent%',
-                        style: ReadFlowTypography.tabularFigures(
-                          TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: percent > 0
-                                ? colors.accent
-                                : colors.inkSecondary,
-                          ),
-                        ),
-                      ),
+                child: Text(
+                  '$percent%',
+                  style: ReadFlowTypography.tabularFigures(
+                    TextStyle(
+                      fontSize: showCompletedStyle ? 10.5 : 11,
+                      fontWeight: showCompletedStyle
+                          ? FontWeight.w700
+                          : FontWeight.w600,
+                      color: showCompletedStyle
+                          ? colors.success
+                          : (percent > 0 ? colors.accent : colors.inkSecondary),
+                      height: 1.0,
+                    ),
+                  ),
+                ),
               ),
             ),
           );

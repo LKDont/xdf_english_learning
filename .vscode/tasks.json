@@ -1,0 +1,63 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Flutter: 查看已连接设备",
+      "type": "shell",
+      "command": "flutter devices",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "ADB: 查看已连接真机",
+      "type": "shell",
+      "command": "adb devices -l",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "ADB: 连接无线调试真机",
+      "type": "shell",
+      "command": "adb connect ${input:androidWirelessAddress}",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Flutter: 拉取依赖 (pub get)",
+      "type": "shell",
+      "command": "flutter pub get",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Flutter: 清理构建缓存 (clean)",
+      "type": "shell",
+      "command": "flutter clean",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "androidWirelessAddress",
+      "type": "promptString",
+      "description": "输入 Android 无线调试 IP:端口（如 192.168.31.22:5555）",
+      "default": "192.168.31.22:5555"
+    }
+  ]
+}

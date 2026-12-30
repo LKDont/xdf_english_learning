@@ -1,0 +1,55 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Android 真机 (Debug - 23113RKC6C)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "debug",
+      "deviceId": "192.168.31.22:5555",
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Android 真机 (当前选中设备 - Debug)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "debug",
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Android 真机 (Profile 性能调试 - 23113RKC6C)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "profile",
+      "deviceId": "192.168.31.22:5555",
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Android 真机 (Release - 23113RKC6C)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "release",
+      "deviceId": "192.168.31.22:5555",
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Android 真机 (Attach 附加调试)",
+      "request": "attach",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "192.168.31.22:5555"
+    }
+  ]
+}

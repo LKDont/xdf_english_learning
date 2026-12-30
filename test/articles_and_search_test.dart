@@ -127,7 +127,7 @@ void main() {
         );
         final repo = ArticleRepository(db: db, remote: remote);
 
-        // 第 1 页 6 条
+        // 第 1 页 6 条（总数 16 条）
         final page0 = await repo.fetchPage(
           userId: SeedLoader.demoUserId,
           page: 0,
@@ -135,6 +135,7 @@ void main() {
         );
         expect(page0.items, hasLength(6));
         expect(page0.hasMore, isTrue);
+        expect(page0.totalCount, 16);
 
         // 第 2 页 6 条
         final page1 = await repo.fetchPage(
@@ -144,6 +145,7 @@ void main() {
         );
         expect(page1.items, hasLength(6));
         expect(page1.hasMore, isTrue);
+        expect(page1.totalCount, 16);
 
         // 第 3 页 4 条（总计 16 条）
         final page2 = await repo.fetchPage(
@@ -153,6 +155,7 @@ void main() {
         );
         expect(page2.items, hasLength(4));
         expect(page2.hasMore, isFalse);
+        expect(page2.totalCount, 16);
 
         final all = <ArticleWithProgress>[
           ...page0.items,
@@ -171,6 +174,7 @@ void main() {
         );
         expect(techOnly.items, hasLength(4));
         expect(techOnly.hasMore, isFalse);
+        expect(techOnly.totalCount, 4);
 
         final techB1 = await repo.fetchPage(
           userId: SeedLoader.demoUserId,
@@ -180,6 +184,7 @@ void main() {
           pageSize: 6,
         );
         expect(techB1.items, hasLength(1));
+        expect(techB1.totalCount, 1);
         expect(
           techB1.items.single.article.title,
           'How Quiet Cities Redesign Urban Soundscapes',
@@ -279,6 +284,7 @@ void main() {
               overrides: [
                 appDatabaseProvider.overrideWithValue(db),
                 articleSkeletonDelayProvider.overrideWithValue(Duration.zero),
+                articleLoadMoreDelayProvider.overrideWithValue(Duration.zero),
                 authControllerProvider.overrideWith(
                   () => _StubAuthenticatedController(session),
                 ),
@@ -357,6 +363,129 @@ void main() {
             find.byKey(const Key('search_history_chip_Craftsmanship')),
             findsOneWidget,
           );
+        },
+      );
+
+      testWidgets(
+        'renders initial shimmer skeleton and pagination load-more compact shimmer with page summary',
+        (WidgetTester tester) async {
+          final db = AppDatabase.forTesting(NativeDatabase.memory());
+          addTearDown(db.close);
+          await tester.runAsync(() => SeedLoader.ensureSeeded(db));
+
+          final demoUser = await tester.runAsync(
+            () =>
+                (db.select(db.users)
+                      ..where((u) => u.email.equals(SeedLoader.demoUserEmail)))
+                    .getSingle(),
+          );
+          final tokenService = MockTokenService();
+          final session = AuthSession(
+            user: demoUser!,
+            token: tokenService.issueToken(
+              userId: demoUser.id,
+              email: demoUser.email,
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                appDatabaseProvider.overrideWithValue(db),
+                articleSkeletonDelayProvider.overrideWithValue(
+                  const Duration(milliseconds: 480),
+                ),
+                articleLoadMoreDelayProvider.overrideWithValue(
+                  const Duration(milliseconds: 360),
+                ),
+                authControllerProvider.overrideWith(
+                  () => _StubAuthenticatedController(session),
+                ),
+                remoteDataSourceProvider.overrideWith((Ref ref) {
+                  return MockRemoteDataSource(
+                    tokenService: tokenService,
+                    isOffline: () => ref.read(connectivityProvider),
+                    latency: Duration.zero,
+                  );
+                }),
+              ],
+              child: MaterialApp(
+                theme: buildReadFlowTheme(ReadFlowThemeMode.light),
+                home: const ArticleListPage(),
+              ),
+            ),
+          );
+
+          // 首屏等待期内清晰展示骨架屏 Shimmer
+          await tester.pump(const Duration(milliseconds: 120));
+          expect(find.byKey(const Key('article_list_shimmer')), findsOneWidget);
+
+          // 超过 480ms 骨架屏过渡后进入已加载列表并展示分页摘要
+          await tester.pump(const Duration(milliseconds: 420));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('article_list_shimmer')), findsNothing);
+          expect(find.byKey(const Key('article_list_view')), findsOneWidget);
+
+          final listScroll = find.descendant(
+            of: find.byKey(const Key('article_list_view')),
+            matching: find.byType(Scrollable),
+          );
+
+          // 1. 滚至第 1 页底部触发自动分页，展示紧凑骨架屏与“正在加载第 2 / 3 页…”
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('article_load_more_shimmer')),
+            260,
+            scrollable: listScroll,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const Key('article_load_more_shimmer')),
+            findsOneWidget,
+          );
+          expect(find.text('正在加载第 2 / 3 页…'), findsOneWidget);
+
+          // 等待 360ms 分页加载完成，第 2 页数据追加
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('article_load_more_shimmer')),
+            findsNothing,
+          );
+
+          // 2. 继续滚至第 2 页底部触发第 3 页分页加载
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('article_load_more_shimmer')),
+            260,
+            scrollable: listScroll,
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const Key('article_load_more_shimmer')),
+            findsOneWidget,
+          );
+          expect(find.text('正在加载第 3 / 3 页…'), findsOneWidget);
+
+          // 等待第 3 页加载完成，验证底部展示完整分页总数摘要
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('article_pagination_summary')),
+            260,
+            scrollable: listScroll,
+          );
+          await tester.pump();
+          expect(find.text('已加载全部 16 篇文章（共 3 页）'), findsOneWidget);
         },
       );
     },

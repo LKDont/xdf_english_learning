@@ -68,10 +68,15 @@ class ArticleWithProgress {
 
 /// 分页查询结果模型。
 class ArticlePageResult {
-  const ArticlePageResult({required this.items, required this.hasMore});
+  const ArticlePageResult({
+    required this.items,
+    required this.hasMore,
+    required this.totalCount,
+  });
 
   final List<ArticleWithProgress> items;
   final bool hasMore;
+  final int totalCount;
 }
 
 /// 全文搜索命中结果模型（含匹配正文片段）。

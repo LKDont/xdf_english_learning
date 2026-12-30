@@ -25,7 +25,7 @@ ReadFlow 是一款基于 **Flutter 3.50.4 / Dart 3.14.4** 构建的跨平台英�
 
 ### 核心能力一览
 - **本地鉴权与会话恢复**：登录 / 注册、随机盐 SHA-256 哈希、类 JWT（HS256）Token 持久化与冷启动离线恢复、401 自动登出。
-- **发现阅读与全文检索**：4 分类（科技 / 商业 / 文化 / 日常）× 4 难度（A2 / B1 / B2 / C1）筛选、每页 6 条分页加载、下拉刷新、Shimmer 骨架屏、本地 SQLite 全文搜索（标题 / 摘要 / 已缓存正文内联高亮 + 最近 10 条持久化搜索历史）。
+- **发现阅读与全文检索**：4 分类（科技 / 商业 / 文化 / 日常）× 4 难度（A2 / B1 / B2 / C1）筛选、每页 6 条分页加载（带页码/总数指示与触底紧凑骨架屏）、虚拟滚动与封面按需解码、下拉刷新、柔和微光 Shimmer 骨架屏、本地 SQLite 全文搜索（标题 / 摘要 / 已缓存正文内联高亮 + 最近 10 条持久化搜索历史）。
 - **杂志精读阅读器**：全宽通栏封面与滚动联动吸顶导航栏、4 档字号（15/17/19/21 sp）× 3 档行距（1.5/1.75/2.0）× 3 套主题（日间 / 护眼 / 夜间）实时持久化、段落锚点精准恢复、四重防丢进度落库、99% 完读边界、文末完读庆祝与上下篇切换。
 - **长按取词与生词本闭环**：英文分词与原句上下文提取、1,648 词离线英汉词典（含英语词形还原与未命中兜底）、收藏弹跳微交互、生词本搜索高亮与软删除复活幂等、一键「跳回原文」定位并 1.5s 脉冲高亮目标词（兼容变形词匹配）。
 - **四大核心动效**：封面/标题共享元素转场、全屏手势跟手右滑缩放与物理弹簧取消回弹、列表首屏 Stagger + 正文协同入场、三段式自绘完读礼花与一笔画勾、收藏弹跳粒子与滑动分类 Tab 指示器。
@@ -354,7 +354,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending
 | **6** | **三段式自绘完读庆祝** | 阅读页完读弹窗 | `CelebrationDialogMotion` 单 `AnimationController` + `CelebrationCheckmarkPainter`（`PathMetric.extractPath`）+ `ConfettiPainter` | 总时长 `1200ms` + `HapticFeedback.mediumImpact()`：`0.0~0.35` 卡片 `easeOutBack` 缩放 `0.84 → 1.0`、`0.15~0.65` 圆环闭合与一笔画勾、`0.25~1.0` 28 颗纯色几何礼花重力抛洒 |
 | **7** | **收藏形变弹跳微交互** | 长按取词底卡 | `BounceBookmarkButton`（`TweenSequence` + `_BookmarkBurstPainter`） | `340ms` 五段关键帧 `1.0 → 0.78 → 1.24 → 0.96 → 1.0` + `HapticFeedback.lightImpact()` + 8 颗 `#E8833A` 微粒与细圆环波纹扩散 |
 | **8** | **分类 Tab 指示器滑动** | 首页顶部筛选 | `SlidingCategoryTabs`（`GlobalKey` 实测 `left`/`width` + `AnimatedPositioned`/`AnimatedContainer`） | `260ms`，`Cubic(0.2, 0.9, 0.2, 1.0)`，`2.5px` 深墨靛蓝指示条宽度自适应丝滑滑动 |
-| **9** | **骨架屏 Shimmer** | 列表/正文加载态 | `ShimmerScope` + `ShimmerBox`（共享单控制器 + `ShaderMask` 水平平移） | 周期 `1400ms` 循环，外层 `RepaintBoundary` 隔离重绘，零 Layout 重排 |
+| **9** | **骨架屏 Shimmer** | 列表/分页 Footer/正文加载态 | `ShimmerScope`（`InheritedWidget` 共享单控制器）+ `ShimmerBox`（低对比度水平微光扫过）+ `AnimatedSwitcher` 220ms 淡入衔接 | 周期 `1400ms` 循环，首屏/切筛选展示 `480ms`、触底分页展示 `360ms` 紧凑骨架卡；卡片底板保持净白、仅占位块柔和扫光且无 `ShaderMask` 离屏 saveLayer 开销，外层 `RepaintBoundary` 隔离重绘 |
 
 ### 6.2 60fps 性能保障与帧率验证方法
 1. **纯合成层动画约束**：所有高频动画帧仅更新 `Transform`、`Opacity`、`ClipRRect`、`CustomPaint`、`ShaderMask`，杜绝触发布局重排。
@@ -514,7 +514,7 @@ ORDER BY d.ord ASC;
 
 ## 8. 工程化、CI 与打包 / 签名 / 上架方案
 
-### 8.1 自动化测试矩阵（9 个测试文件 · 42 项测试全部通过）
+### 8.1 自动化测试矩阵（9 个测试文件 · 43 项测试全部通过）
 | 测试文件 | 核心覆盖范围 |
 | :--- | :--- |
 | `test/app_bootstrap_test.dart` | 三套主题 9 项色彩 Token、排版/圆角/动效常量及启动渲染冒烟 |

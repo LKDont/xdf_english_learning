@@ -20,7 +20,7 @@ class ArticleRepository {
   final RemoteDataSource remote;
   final Future<SharedPreferences> Function() _prefsFactory;
 
-  /// 按分类与难度分页查询本地 SQLite 文章列表（左连接当前用户阅读进度）。
+  /// 按分类与难度分页查询本地 SQLite 文章列表（左连接当前用户阅读进度，并返回筛选总数）。
   Future<ArticlePageResult> fetchPage({
     required String userId,
     String category = ArticleCategoryOption.all,
@@ -29,15 +29,15 @@ class ArticleRepository {
     int pageSize = 6,
   }) async {
     final whereClauses = <String>[];
-    final variables = <Variable<Object>>[Variable.withString(userId)];
+    final filterVariables = <Variable<Object>>[];
 
     if (category != ArticleCategoryOption.all) {
       whereClauses.add('a.category = ?');
-      variables.add(Variable.withString(category));
+      filterVariables.add(Variable.withString(category));
     }
-    if (difficulty != ArticleDifficultyOption.all) {
+    if (difficulty != ArticleCategoryOption.all) {
       whereClauses.add('a.difficulty = ?');
-      variables.add(Variable.withString(difficulty));
+      filterVariables.add(Variable.withString(difficulty));
     }
 
     final whereSql = whereClauses.isEmpty
@@ -45,8 +45,25 @@ class ArticleRepository {
         : 'WHERE ${whereClauses.join(' AND ')}';
     final offset = page * pageSize;
 
-    variables.add(Variable.withInt(pageSize + 1));
-    variables.add(Variable.withInt(offset));
+    final variables = <Variable<Object>>[
+      Variable.withString(userId),
+      ...filterVariables,
+      Variable.withInt(pageSize + 1),
+      Variable.withInt(offset),
+    ];
+
+    final countRow = await db
+        .customSelect(
+          '''
+          SELECT COUNT(*) AS total_count
+          FROM articles a
+          $whereSql
+          ''',
+          variables: filterVariables,
+          readsFrom: <ResultSetImplementation<dynamic, dynamic>>{db.articles},
+        )
+        .getSingle();
+    final totalCount = countRow.read<int>('total_count');
 
     final rows = await db
         .customSelect(
@@ -97,7 +114,11 @@ class ArticleRepository {
     final hasMore = rows.length > pageSize;
     final visibleRows = hasMore ? rows.sublist(0, pageSize) : rows;
     final items = visibleRows.map(_mapRow).toList(growable: false);
-    return ArticlePageResult(items: items, hasMore: hasMore);
+    return ArticlePageResult(
+      items: items,
+      hasMore: hasMore,
+      totalCount: totalCount,
+    );
   }
 
   /// 在线下拉刷新：同步远端最新元信息与 `remote_version`，保留本地已缓存正文。

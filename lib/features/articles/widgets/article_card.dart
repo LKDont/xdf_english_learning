@@ -36,26 +36,39 @@ class ArticleCard extends StatelessWidget {
                 articleId: article.id,
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: Image.asset(
-                    article.coverAsset,
-                    fit: BoxFit.cover,
-                    errorBuilder:
-                        (
-                          BuildContext context,
-                          Object error,
-                          StackTrace? stackTrace,
-                        ) {
-                          return ColoredBox(
-                            color: colors.canvas,
-                            child: Center(
-                              child: Icon(
-                                Icons.menu_book_rounded,
-                                color: colors.inkSecondary,
-                                size: 32,
-                              ),
-                            ),
-                          );
-                        },
+                  child: Builder(
+                    builder: (BuildContext context) {
+                      final mediaWidth = MediaQuery.sizeOf(context).width;
+                      final dpr = MediaQuery.devicePixelRatioOf(context);
+                      final decodedWidth = (mediaWidth * dpr).round().clamp(
+                        360,
+                        1080,
+                      );
+                      return Image.asset(
+                        article.coverAsset,
+                        fit: BoxFit.cover,
+                        cacheWidth: decodedWidth,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder:
+                            (
+                              BuildContext context,
+                              Object error,
+                              StackTrace? stackTrace,
+                            ) {
+                              return ColoredBox(
+                                color: colors.canvas,
+                                child: Center(
+                                  child: Icon(
+                                    Icons.menu_book_rounded,
+                                    color: colors.inkSecondary,
+                                    size: 32,
+                                  ),
+                                ),
+                              );
+                            },
+                      );
+                    },
                   ),
                 ),
               ),

@@ -9,9 +9,14 @@ import '../auth/auth_providers.dart';
 import 'article_models.dart';
 import 'article_repository.dart';
 
-/// 列表骨架屏最短展示时长（测试中可覆盖为 `Duration.zero`）。
+/// 列表首屏/切换筛选骨架屏最短展示时长（测试中可覆盖为 `Duration.zero`）。
 final Provider<Duration> articleSkeletonDelayProvider = Provider<Duration>(
-  (Ref ref) => const Duration(milliseconds: 180),
+  (Ref ref) => const Duration(milliseconds: 480),
+);
+
+/// 列表触底分页加载的最短过渡时长（测试中可覆盖为 `Duration.zero`）。
+final Provider<Duration> articleLoadMoreDelayProvider = Provider<Duration>(
+  (Ref ref) => const Duration(milliseconds: 360),
 );
 
 final Provider<ArticleRepository> articleRepositoryProvider =
@@ -29,6 +34,7 @@ class ArticleListState {
     this.category = ArticleCategoryOption.all,
     this.difficulty = ArticleDifficultyOption.all,
     this.currentPage = 0,
+    this.totalCount = 0,
     this.hasMore = true,
     this.isInitialLoading = true,
     this.isLoadingMore = false,
@@ -39,16 +45,33 @@ class ArticleListState {
   final String category;
   final String difficulty;
   final int currentPage;
+  final int totalCount;
   final bool hasMore;
   final bool isInitialLoading;
   final bool isLoadingMore;
   final bool isRefreshing;
+
+  int get totalPages {
+    final effectiveTotal = totalCount > items.length
+        ? totalCount
+        : items.length;
+    if (effectiveTotal <= 0) {
+      return 1;
+    }
+    return (effectiveTotal + ArticleListController.pageSize - 1) ~/
+        ArticleListController.pageSize;
+  }
+
+  int get currentPageNumber => (currentPage + 1).clamp(1, totalPages);
+
+  int get nextPageNumber => (currentPage + 2).clamp(1, totalPages);
 
   ArticleListState copyWith({
     List<ArticleWithProgress>? items,
     String? category,
     String? difficulty,
     int? currentPage,
+    int? totalCount,
     bool? hasMore,
     bool? isInitialLoading,
     bool? isLoadingMore,
@@ -59,6 +82,7 @@ class ArticleListState {
       category: category ?? this.category,
       difficulty: difficulty ?? this.difficulty,
       currentPage: currentPage ?? this.currentPage,
+      totalCount: totalCount ?? this.totalCount,
       hasMore: hasMore ?? this.hasMore,
       isInitialLoading: isInitialLoading ?? this.isInitialLoading,
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
@@ -138,6 +162,7 @@ class ArticleListController extends Notifier<ArticleListState> {
     state = state.copyWith(
       items: result.items,
       currentPage: 0,
+      totalCount: result.totalCount,
       hasMore: result.hasMore,
       isInitialLoading: false,
       isLoadingMore: false,
@@ -145,7 +170,7 @@ class ArticleListController extends Notifier<ArticleListState> {
     );
   }
 
-  /// 滚动触底加载下一页（每次追加 6 条）。
+  /// 滚动触底加载下一页（每次追加 6 条，附带可配置的最短骨架过渡时长以呈现清晰分页反馈）。
   Future<void> loadMore() async {
     if (state.isInitialLoading || state.isLoadingMore || !state.hasMore) {
       return;
@@ -153,6 +178,14 @@ class ArticleListController extends Notifier<ArticleListState> {
     final token = _loadToken;
     final nextPage = state.currentPage + 1;
     state = state.copyWith(isLoadingMore: true);
+
+    final delay = ref.read(articleLoadMoreDelayProvider);
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+      if (_disposed || token != _loadToken) {
+        return;
+      }
+    }
 
     final result = await ref
         .read(articleRepositoryProvider)
@@ -170,6 +203,7 @@ class ArticleListController extends Notifier<ArticleListState> {
     state = state.copyWith(
       items: <ArticleWithProgress>[...state.items, ...result.items],
       currentPage: nextPage,
+      totalCount: result.totalCount,
       hasMore: result.hasMore,
       isLoadingMore: false,
     );
@@ -184,6 +218,7 @@ class ArticleListController extends Notifier<ArticleListState> {
     final loadedPageCount = state.currentPage + 1;
     final aggregated = <ArticleWithProgress>[];
     var hasMore = false;
+    var totalCount = state.totalCount;
 
     for (var page = 0; page < loadedPageCount; page++) {
       final result = await ref
@@ -200,12 +235,17 @@ class ArticleListController extends Notifier<ArticleListState> {
       }
       aggregated.addAll(result.items);
       hasMore = result.hasMore;
+      totalCount = result.totalCount;
       if (!hasMore) {
         break;
       }
     }
 
-    state = state.copyWith(items: aggregated, hasMore: hasMore);
+    state = state.copyWith(
+      items: aggregated,
+      totalCount: totalCount,
+      hasMore: hasMore,
+    );
   }
 
   /// 下拉刷新：在线同步最新远端元信息，离线优雅降级展示本地缓存并返回提示文案。

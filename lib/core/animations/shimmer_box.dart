@@ -3,11 +3,19 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme.dart';
 import 'anim_constants.dart';
 
-/// 骨架屏 Shimmer 动效作用域：共享单一循环控制器（1400ms）与 `RepaintBoundary` 隔离重绘。
+/// 骨架屏 Shimmer 动效作用域：共享单一循环控制器（1400ms）向下分发进度，
+/// 仅对占位块本身施加柔和水平微光扫过，保持卡片底板与 1px hairline 描边干净克制。
 class ShimmerScope extends StatefulWidget {
   const ShimmerScope({super.key, required this.child});
 
   final Widget child;
+
+  /// 获取外层 [ShimmerScope] 共享的扫光动画进度（无外层作用域时返回 null）。
+  static Animation<double>? animationOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_ShimmerScopeInherited>()
+        ?.animation;
+  }
 
   @override
   State<ShimmerScope> createState() => _ShimmerScopeState();
@@ -28,39 +36,23 @@ class _ShimmerScopeState extends State<ShimmerScope>
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.readFlowColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseColor = isDark
-        ? colors.hairline.withValues(alpha: 0.9)
-        : colors.hairline.withValues(alpha: 0.78);
-    final highlightColor = isDark
-        ? colors.surface.withValues(alpha: 0.95)
-        : colors.surface;
-
     return RepaintBoundary(
-      child: AnimatedBuilder(
+      child: _ShimmerScopeInherited(
         animation: _controller,
         child: widget.child,
-        builder: (BuildContext context, Widget? child) {
-          final slidePercent = (_controller.value * 2.0) - 1.0;
-          return ShaderMask(
-            blendMode: BlendMode.srcATop,
-            shaderCallback: (Rect bounds) {
-              return LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: <Color>[baseColor, highlightColor, baseColor],
-                stops: const <double>[0.15, 0.50, 0.85],
-                transform: _SlidingGradientTransform(
-                  slidePercent: slidePercent,
-                ),
-              ).createShader(bounds);
-            },
-            child: child,
-          );
-        },
       ),
     );
+  }
+}
+
+class _ShimmerScopeInherited extends InheritedWidget {
+  const _ShimmerScopeInherited({required this.animation, required super.child});
+
+  final Animation<double> animation;
+
+  @override
+  bool updateShouldNotify(_ShimmerScopeInherited oldWidget) {
+    return animation != oldWidget.animation;
   }
 }
 
@@ -75,7 +67,8 @@ class _SlidingGradientTransform extends GradientTransform {
   }
 }
 
-/// 基础骨架屏占位块（纯色底块，配合外层 [ShimmerScope] 实现无重排扫光）。
+/// 基础骨架屏占位块：直接通过 [BoxDecoration.gradient] 绘制低对比度柔和水平扫光，
+/// 贴合温润纸感杂志风格，同时避免 `ShaderMask` 离屏混合开销。
 class ShimmerBox extends StatelessWidget {
   const ShimmerBox({
     super.key,
@@ -91,18 +84,48 @@ class ShimmerBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.readFlowColors;
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: colors.hairline,
-        borderRadius: borderRadius,
-      ),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    // 采用低对比度柔和纸感灰阶，避免纯白强光在卡片上产生刺眼闪烁。
+    final baseColor = isDark
+        ? colors.hairline
+        : Color.lerp(colors.canvas, colors.hairline, 0.72)!;
+    final highlightColor = isDark
+        ? Color.lerp(colors.hairline, colors.inkSecondary, 0.12)!
+        : Color.lerp(colors.surface, colors.canvas, 0.45)!;
+    final animation = ShimmerScope.animationOf(context);
+
+    if (animation == null) {
+      return Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(color: baseColor, borderRadius: borderRadius),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (BuildContext context, Widget? child) {
+        final slidePercent = (animation.value * 2.2) - 0.80;
+        return Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            borderRadius: borderRadius,
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: <Color>[baseColor, highlightColor, baseColor],
+              stops: const <double>[0.05, 0.50, 0.95],
+              transform: _SlidingGradientTransform(slidePercent: slidePercent),
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
-/// 文章卡片骨架屏占位组件。
+/// 文章卡片骨架屏占位组件（严格复刻 `ArticleCard` 16:9 封面 + 标题 + 元信息 + 进度环结构）。
 class ArticleCardShimmerSkeleton extends StatelessWidget {
   const ArticleCardShimmerSkeleton({super.key});
 
@@ -149,6 +172,47 @@ class ArticleCardShimmerSkeleton extends StatelessWidget {
                   height: 46,
                   borderRadius: BorderRadius.all(Radius.circular(23)),
                 ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 列表触底分页加载用的紧凑骨架卡片。
+class ArticleCardCompactShimmerSkeleton extends StatelessWidget {
+  const ArticleCardCompactShimmerSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.readFlowColors;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: ReadFlowRadius.cardBorderRadius,
+        border: Border.all(color: colors.hairline, width: 1),
+      ),
+      child: const Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          ShimmerBox(
+            width: 92,
+            height: 58,
+            borderRadius: BorderRadius.all(Radius.circular(10)),
+          ),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                ShimmerBox(height: 15),
+                SizedBox(height: 8),
+                ShimmerBox(width: 150, height: 15),
+                SizedBox(height: 8),
+                ShimmerBox(width: 96, height: 12),
               ],
             ),
           ),

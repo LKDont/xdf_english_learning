@@ -74,7 +74,7 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
       return;
     }
     final position = _scrollController.position;
-    if (position.pixels >= position.maxScrollExtent - 160) {
+    if (position.pixels >= position.maxScrollExtent - 80) {
       unawaited(ref.read(articleListControllerProvider.notifier).loadMore());
     }
   }
@@ -265,16 +265,16 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
 
   Widget _buildListBody(BuildContext context, ArticleListState state) {
     final colors = context.readFlowColors;
+    final Widget body;
 
     if (state.isInitialLoading) {
-      return const ArticleListShimmerSkeleton(
+      body = const ArticleListShimmerSkeleton(
         key: Key('article_list_shimmer'),
         itemCount: 3,
       );
-    }
-
-    if (state.items.isEmpty) {
-      return RefreshIndicator(
+    } else if (state.items.isEmpty) {
+      body = RefreshIndicator(
+        key: const Key('article_list_empty'),
         color: colors.primary,
         onRefresh: _handleRefresh,
         child: ListView(
@@ -300,57 +300,71 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
           ],
         ),
       );
-    }
-
-    return RefreshIndicator(
-      color: colors.primary,
-      onRefresh: _handleRefresh,
-      child: ListView.builder(
-        key: const Key('article_list_view'),
-        controller: _scrollController,
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(
-          ReadFlowSpacing.pageHorizontal,
-          4,
-          ReadFlowSpacing.pageHorizontal,
-          24,
-        ),
-        itemCount: state.items.length + 1,
-        itemBuilder: (BuildContext context, int index) {
-          if (index == state.items.length) {
-            return _buildFooter(context, state);
-          }
-          final item = state.items[index];
-          final sessionId = ref.read(sessionManagerProvider).currentSessionId;
-          final filterKey = '${state.category}:${state.difficulty}';
-          final shouldAnimate =
-              index < AnimConstants.staggerMaxFirstScreenCount &&
-              !_playedStaggerIndices.contains(index);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: ReadFlowSpacing.cardGap),
-            child: ImpressionVisibilityDetector(
-              tracker: _impressionTracker,
-              sessionId: sessionId,
-              filterKey: filterKey,
-              articleId: item.id,
-              position: index,
-              category: item.article.category,
-              difficulty: item.article.difficulty,
-              child: StaggerItem(
-                key: ValueKey<String>('stagger_${_staggerBatchId}_${item.id}'),
-                index: index,
-                batchId: _staggerBatchId,
-                shouldAnimate: shouldAnimate,
-                onAnimationStarted: () => _playedStaggerIndices.add(index),
-                child: ArticleCard(
-                  item: item,
-                  onTap: () => unawaited(_openArticleReader(item)),
+    } else {
+      body = RefreshIndicator(
+        key: const Key('article_list_loaded'),
+        color: colors.primary,
+        onRefresh: _handleRefresh,
+        child: ListView.builder(
+          key: const Key('article_list_view'),
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          // 显式配置虚拟滚动视口外预构建区与回收策略，降低长列表内存峰值。
+          scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+          addAutomaticKeepAlives: false,
+          addRepaintBoundaries: true,
+          padding: const EdgeInsets.fromLTRB(
+            ReadFlowSpacing.pageHorizontal,
+            4,
+            ReadFlowSpacing.pageHorizontal,
+            24,
+          ),
+          itemCount: state.items.length + 1,
+          itemBuilder: (BuildContext context, int index) {
+            if (index == state.items.length) {
+              return _buildFooter(context, state);
+            }
+            final item = state.items[index];
+            final sessionId = ref.read(sessionManagerProvider).currentSessionId;
+            final filterKey = '${state.category}:${state.difficulty}';
+            final shouldAnimate =
+                index < AnimConstants.staggerMaxFirstScreenCount &&
+                !_playedStaggerIndices.contains(index);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: ReadFlowSpacing.cardGap),
+              child: ImpressionVisibilityDetector(
+                tracker: _impressionTracker,
+                sessionId: sessionId,
+                filterKey: filterKey,
+                articleId: item.id,
+                position: index,
+                category: item.article.category,
+                difficulty: item.article.difficulty,
+                child: StaggerItem(
+                  key: ValueKey<String>(
+                    'stagger_${_staggerBatchId}_${item.id}',
+                  ),
+                  index: index,
+                  batchId: _staggerBatchId,
+                  shouldAnimate: shouldAnimate,
+                  onAnimationStarted: () => _playedStaggerIndices.add(index),
+                  child: ArticleCard(
+                    item: item,
+                    onTap: () => unawaited(_openArticleReader(item)),
+                  ),
                 ),
               ),
-            ),
-          );
-        },
-      ),
+            );
+          },
+        ),
+      );
+    }
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: body,
     );
   }
 
@@ -358,40 +372,76 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
     final colors = context.readFlowColors;
     if (state.isLoadingMore) {
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Center(
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: colors.primary,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const ShimmerScope(
+              child: ArticleCardCompactShimmerSkeleton(
+                key: Key('article_load_more_shimmer'),
+              ),
             ),
-          ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: colors.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '正在加载第 ${state.nextPageNumber} / ${state.totalPages} 页…',
+                  style: ReadFlowTypography.tabularFigures(
+                    TextStyle(fontSize: 12.5, color: colors.inkSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       );
     }
     if (state.hasMore) {
+      final totalCount = state.totalCount > 0
+          ? state.totalCount
+          : state.items.length;
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Center(
-          child: TextButton(
-            key: const Key('load_more_articles_button'),
-            onPressed: () {
-              unawaited(
-                ref.read(articleListControllerProvider.notifier).loadMore(),
-              );
-            },
-            style: TextButton.styleFrom(foregroundColor: colors.primary),
-            child: const Text('加载更多文章'),
-          ),
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          children: <Widget>[
+            Text(
+              '已加载 ${state.items.length} / $totalCount 篇 · 第 ${state.currentPageNumber}/${state.totalPages} 页',
+              key: const Key('article_pagination_summary'),
+              textAlign: TextAlign.center,
+              style: ReadFlowTypography.tabularFigures(
+                TextStyle(fontSize: 12, color: colors.inkSecondary),
+              ),
+            ),
+            const SizedBox(height: 4),
+            TextButton(
+              key: const Key('load_more_articles_button'),
+              onPressed: () {
+                unawaited(
+                  ref.read(articleListControllerProvider.notifier).loadMore(),
+                );
+              },
+              style: TextButton.styleFrom(foregroundColor: colors.primary),
+              child: Text('上拉或点击加载第 ${state.nextPageNumber} 页'),
+            ),
+          ],
         ),
       );
     }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 16),
       child: Text(
-        '已加载全部 ${state.items.length} 篇文章',
+        '已加载全部 ${state.items.length} 篇文章（共 ${state.totalPages} 页）',
+        key: const Key('article_pagination_summary'),
         textAlign: TextAlign.center,
         style: ReadFlowTypography.tabularFigures(
           TextStyle(fontSize: 12.5, color: colors.inkSecondary),

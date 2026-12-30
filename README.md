@@ -56,6 +56,7 @@ ReadFlow 是一款基于 **Flutter 3.50.4 / Dart 3.14.4** 构建的跨平台英�
 | **状态管理** | **flutter_riverpod (^3.5.0)** | 编译期类型安全、无 `BuildContext` 侵入、细粒度 `StreamProvider` / `NotifierProvider` 订阅天然契合 Drift 响应式 SQLite 查询流，且支持在测试中通过 `ProviderScope.overrides` 无缝注入内存数据库与 Mock 远端层。 |
 | **本地存储** | **Drift (^2.36.0) + drift_flutter (^0.3.1) + SharedPreferences (^2.5.6)** | Drift 提供类型安全 SQLite 建表、版本迁移、`customSelect` 复杂分析 SQL（含 `json_extract` / CTE）与响应式 `.watch()` 流；业务代码零 `dart:io` 依赖，原生端使用 SQLite，Web 端通过 `web/sqlite3.wasm`（3.9.4）+ `web/drift_worker.js`（2.36.0）持久化至 IndexedDB（不依赖 COOP/COEP 响应头）；轻量偏好（主题、字号、Token、搜索历史、设备 ID）存放于 `SharedPreferences`。 |
 | **动效引擎** | **Flutter 原生合成层 + `PageRoute` + `SpringSimulation` + `CustomPainter`** | 零外部 Lottie/Rive 资源体积与运行时解析开销，100% 离线可用；手势直接驱动 `PageRoute.controller` 可与 `HeroController` 原生无缝接力；动画帧仅变更合成层属性（`Transform` / `Opacity` / `ClipRRect` / `CustomPaint` / `ShaderMask`）并配合 `RepaintBoundary` 隔离重绘。 |
+| **网络监听** | **connectivity_plus (^7.3.2)** | 原生支持 Android / iOS / Web 三端真实系统网络状态监测（自动感知手机系统飞行模式、Wi-Fi/移动数据断开与浏览器断网），并与「埋点调试与数据分析」页的手动模拟断网开关组合判定（`systemOffline \|\| simulatedOffline`），恢复联网后自动触发离线埋点补报。 |
 
 ---
 
@@ -104,12 +105,14 @@ flutter build apk --release
 - **16 张本地封面图**（`assets/images/cover_01.png` ~ `cover_16.png`）：800×450 现代杂志扁平零渐变插画 PNG，零外链依赖。
 
 ### 3.5 飞行模式离线全链路验收步骤
+> App 已通过 `connectivity_plus` 接入系统真实网络监听（`NetworkStatusState.isOffline = systemOffline || simulatedOffline`）：真机直接下拉系统控制中心开启/关闭飞行模式即可自动切换离线态并在恢复联网后自动补报埋点；「模拟断网 / 离线模式」调试开关统一收口于「**我的 → 埋点调试与数据分析**」，方便 H5 与模拟器快速验证。
+
 1. 启动 App，使用演示账号 `demo@readflow.app` / `Demo123456` 登录进入首页。
-2. 切至底部「我的」Tab，开启「**模拟断网 / 飞行模式**」（或直接打开真机系统飞行模式）。
+2. **进入离线态**：真机直接下拉系统控制中心开启**系统飞行模式**（或在 H5 / 模拟器进入「我的 → 埋点调试与数据分析」开启「**模拟断网 / 离线模式**」开关，顶部状态胶囊会准确区分显示 `系统离线` 或 `模拟离线`）。
 3. 回到「阅读」Tab：观察预缓存文章显示「已缓存」标签；点击未缓存文章（如第 4 篇）验证展示友好离线提示不白屏；再点击预缓存文章 `How Quiet Cities Redesign Urban Soundscapes` 进入阅读页。
 4. 体验正文排版（点击顶栏 `Aa` 切换字号/行距/护眼或夜间主题）、长按英文单词查词并点击收藏、向下滚动至文末点击「**阅读完成**」触发三段式自绘庆祝弹窗。
 5. 切至「生词本」Tab 查看已收藏词并点击「**跳回原文 →**」验证自动滚动定位与 1.5s 脉冲高亮。
-6. 切至「我的」Tab 观察「已精读 / 累计时长 / 生词收藏」与「待同步条数」实时更新；进入「**埋点调试与数据分析**」查看离线 `pending` 事件队列与 3 项实时 SQL 看板；关闭断网开关验证自动补报，点击「同步」验证出队清空。
+6. 切至「我的」Tab 观察「已精读 / 累计时长 / 生词收藏」与「待同步条数」实时更新；进入「**埋点调试与数据分析**」查看离线 `pending` 事件队列与 3 项实时 SQL 看板；关闭系统飞行模式（或关闭调试模拟开关）验证顶部状态切回 `在线` 并自动补报离线埋点，再回到「我的」点击「同步」验证出队清空。
 
 ---
 
@@ -350,7 +353,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending
 | **2** | **手势跟手右滑返回 + 弹簧回弹取消** | 阅读详情 → 底层列表 | `InteractiveArticleRoute`（`opaque: false`）水平右滑直接驱动 `PageRoute.controller.value`（`1.0 → 0.0`）+ `SecondaryRouteParallax` | 位移 `0.65 * screenWidth`、缩放 `1.0 → 0.88`、圆角 `0 → 24px`、遮罩 `0.42 → 0.0`、底层视差 `0.96 → 1.0`；释放阈值 `p > 0.30 \|\| vx > 800px/s` 保持 `userGestureInProgress` 从当前松手位连续滑出淡出（遵循 Cupertino 规范避免半程 Hero 抢占导致列表封面闪烁跳动）；未达阈值以 `SpringSimulation(mass: 1, stiffness: 320, damping: 28)` 无过冲回弹；不干扰正文垂直滚动 |
 | **3** | **列表 Stagger 渐入** | 首页文章列表 | `StaggerItem`（`Opacity` + `Transform.translate`）+ `batchId` 与已播集合防复用闪屏 | 步进延迟 `45ms`、单卡时长 `280ms`、`translateY: +18px → 0`，每批次仅首屏前 `6` 项播放，翻页及滚动复用静态渲染零闪屏 |
 | **4** | **正文首屏协同入场** | 文章详情页 | 绑定 `ModalRoute.of(context)?.animation`（`AnimatedBuilder.child` 复用正文子树） | `Interval(0.35, 1.0, curve: Curves.easeOutCubic)`，前 35% 留给封面/标题飞行，后 65% 正文从 `+20px` 上移淡入 |
-| **5** | **进度环与吸顶进度条** | 首页卡片 & 阅读页顶栏 | `ReadingProgressRing`（`CustomPainter` + `TweenAnimationBuilder`）+ 阅读页 `ValueNotifier` 驱动 `2.5px` `Transform.scale(scaleX)` | 进度插值 `240ms easeOutCubic`；未完读暖琥珀橘 `#E8833A`，完读切换松石绿 `#2E9E76` + 勾选，绝不触发正文 `setState` |
+| **5** | **进度环与吸顶进度条** | 首页卡片 & 阅读页顶栏 | `ReadingProgressRing`（`CustomPainter` + `TweenAnimationBuilder`）+ 阅读页 `ValueNotifier` 驱动 `2.5px` `Transform.scale(scaleX)` | 进度插值 `240ms easeOutCubic`；未完读暖琥珀橘 `#E8833A`，完读切换松石绿 `#2E9E76` 满环与居中 `100%`，绝不触发正文 `setState` |
 | **6** | **三段式自绘完读庆祝** | 阅读页完读弹窗 | `CelebrationDialogMotion` 单 `AnimationController` + `CelebrationCheckmarkPainter`（`PathMetric.extractPath`）+ `ConfettiPainter` | 总时长 `1200ms` + `HapticFeedback.mediumImpact()`：`0.0~0.35` 卡片 `easeOutBack` 缩放 `0.84 → 1.0`、`0.15~0.65` 圆环闭合与一笔画勾、`0.25~1.0` 28 颗纯色几何礼花重力抛洒 |
 | **7** | **收藏形变弹跳微交互** | 长按取词底卡 | `BounceBookmarkButton`（`TweenSequence` + `_BookmarkBurstPainter`） | `340ms` 五段关键帧 `1.0 → 0.78 → 1.24 → 0.96 → 1.0` + `HapticFeedback.lightImpact()` + 8 颗 `#E8833A` 微粒与细圆环波纹扩散 |
 | **8** | **分类 Tab 指示器滑动** | 首页顶部筛选 | `SlidingCategoryTabs`（`GlobalKey` 实测 `left`/`width` + `AnimatedPositioned`/`AnimatedContainer`） | `260ms`，`Cubic(0.2, 0.9, 0.2, 1.0)`，`2.5px` 深墨靛蓝指示条宽度自适应丝滑滑动 |
@@ -514,7 +517,7 @@ ORDER BY d.ord ASC;
 
 ## 8. 工程化、CI 与打包 / 签名 / 上架方案
 
-### 8.1 自动化测试矩阵（9 个测试文件 · 44 项测试全部通过）
+### 8.1 自动化测试矩阵（9 个测试文件 · 46 项测试全部通过）
 | 测试文件 | 核心覆盖范围 |
 | :--- | :--- |
 | `test/app_bootstrap_test.dart` | 三套主题 9 项色彩 Token、排版/圆角/动效常量及启动渲染冒烟 |
@@ -525,7 +528,7 @@ ORDER BY d.ord ASC;
 | `test/animations_and_gestures_test.dart` | `InteractiveArticleRoute` `<30%` 弹簧取消 / 垂直滚动不冲突 / `>30%` 右滑返回、`StaggerItem` 防复用、`CompletionCelebrationDialog` 0/600/1200ms 自绘、`BounceBookmarkButton` 关键帧、变形词下划线兼容 |
 | `test/sync_conflict_lww_test.dart` | `reading_progress` 领域语义合并、`vocabulary` LWW + 墓碑防复活、离线入队联网收敛与 401 拦截 |
 | `test/analytics_pipeline_test.dart` | 30s 会话切分、阅读时长 `<2s` 过滤与 60s 防挂机、曝光面积与停留去重、指数退避与 5 次失败、3 条真实 SQL 查询及调试看板冒烟 |
-| `test/widget_smoke_test.dart` | 端到端全链路集成冒烟（登录校验 → 飞行模式切换 → 未缓存降级 → 预缓存阅读与 `offline_hit` → 完读庆祝 → 统计联动 → 3 项 SQL 看板） |
+| `test/widget_smoke_test.dart` | 系统网络监听（`systemOffline \|\| simulatedOffline` 4 种组合与异常兜底）及端到端全链路冒烟（登录校验 → 系统飞行模式离线降级与缓存阅读 → 完读庆祝 → `系统离线`/`在线`/`模拟离线` 切换与恢复联网自动补报 → 3 项 SQL 看板） |
 
 ### 8.2 GitHub Actions CI（`.github/workflows/ci.yml`）
 - 触发条件：`main` / `master` 分支 `push` 与 `pull_request`，启用 `concurrency` 自动取消同分支旧流水线；

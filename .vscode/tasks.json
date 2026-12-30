@@ -56,8 +56,8 @@
     {
       "id": "androidWirelessAddress",
       "type": "promptString",
-      "description": "输入 Android 无线调试 IP:端口（如 192.168.31.22:5555）",
-      "default": "192.168.31.22:5555"
+      "description": "输入 Android 无线调试地址（格式：<设备IP>:<端口>）",
+      "default": ""
     }
   ]
 }

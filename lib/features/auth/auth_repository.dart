@@ -1,12 +1,13 @@
+import 'dart:convert';
+
+import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../core/db/app_database.dart';
 import '../../core/db/seed_loader.dart';
-import '../../core/mock/mock_token_service.dart';
-import '../../core/utils/password_hasher.dart';
+import '../../core/mock/mock_remote_client.dart';
 
 /// 鉴权业务异常。
 class AuthException implements Exception {
@@ -26,16 +27,23 @@ class AuthSession {
   final String token;
 }
 
-/// 本地用户鉴权与 Token 持久化仓库（SQLite + SharedPreferences）。
+class _DecodedJwtPayload {
+  const _DecodedJwtPayload({required this.sub, required this.exp});
+
+  final String sub;
+  final int exp;
+}
+
+/// 用户鉴权与会话仓库：
+/// - 登录 / 注册 / 在线会话校验统一通过 [RemoteDataSource] 接口完成（切换真实后端无需改本类）；
+/// - 本地 SQLite 仅缓存用户公开资料快照、SharedPreferences 持久化 Token，用于离线冷启动快速恢复。
 class AuthRepository {
   AuthRepository({
     required this.db,
-    required this.tokenService,
+    required this.remote,
     Future<SharedPreferences> Function()? prefsFactory,
-    Uuid? uuid,
     DateTime Function()? clock,
   }) : _prefsFactory = prefsFactory ?? SharedPreferences.getInstance,
-       _uuid = uuid ?? const Uuid(),
        _clock = clock ?? DateTime.now;
 
   static const String tokenPrefKey = 'readflow_auth_token';
@@ -43,13 +51,39 @@ class AuthRepository {
   static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
   final AppDatabase db;
-  final MockTokenService tokenService;
+  final RemoteDataSource remote;
   final Future<SharedPreferences> Function() _prefsFactory;
-  final Uuid _uuid;
   final DateTime Function() _clock;
 
   static bool isValidEmail(String email) {
     return _emailPattern.hasMatch(email.trim());
+  }
+
+  /// 纯客户端解析标准 3 段 JWT 载荷中的 `sub` 与 `exp`（不依赖服务端密钥，离线时用于校验基本格式与有效期）。
+  static _DecodedJwtPayload? _decodeJwtPayload(String rawToken) {
+    final clean = rawToken.trim().startsWith('Bearer ')
+        ? rawToken.trim().substring(7).trim()
+        : rawToken.trim();
+    final parts = clean.split('.');
+    if (parts.length != 3 || parts.any((String p) => p.isEmpty)) {
+      return null;
+    }
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final map = jsonDecode(decoded);
+      if (map is! Map<String, dynamic>) {
+        return null;
+      }
+      final sub = map['sub'];
+      final exp = map['exp'];
+      if (sub is! String || sub.isEmpty || exp is! int) {
+        return null;
+      }
+      return _DecodedJwtPayload(sub: sub, exp: exp);
+    } on Object {
+      return null;
+    }
   }
 
   Future<SharedPreferences?> _tryGetPrefs() async {
@@ -91,8 +125,60 @@ class AuthRepository {
     }
   }
 
-  /// 冷启动初始化：先完成单事务幂等种子导入，再尝试从本地 KV 恢复登录态。
-  Future<AuthSession?> restoreSession({AssetBundle? bundle}) async {
+  /// 将远端返回的用户公开资料缓存到本地 SQLite（不覆盖既有 Mock 凭证字段），支撑离线冷启动恢复。
+  Future<UserRecord> _cacheUserProfile(RemoteUserProfile profile) async {
+    final existing = await (db.select(
+      db.users,
+    )..where((tbl) => tbl.id.equals(profile.id))).getSingleOrNull();
+    if (existing != null) {
+      if (existing.nickname != profile.nickname ||
+          existing.email != profile.email) {
+        await (db.update(
+          db.users,
+        )..where((tbl) => tbl.id.equals(profile.id))).write(
+          UsersCompanion(
+            email: Value<String>(profile.email),
+            nickname: Value<String>(profile.nickname),
+          ),
+        );
+      }
+      return existing.copyWith(
+        email: profile.email,
+        nickname: profile.nickname,
+      );
+    }
+
+    await db
+        .into(db.users)
+        .insert(
+          UsersCompanion.insert(
+            id: profile.id,
+            email: profile.email,
+            passwordHash: '',
+            salt: '',
+            nickname: profile.nickname,
+            createdAt: profile.createdAt,
+          ),
+          mode: InsertMode.insertOrIgnore,
+        );
+    return (await (db.select(
+          db.users,
+        )..where((tbl) => tbl.id.equals(profile.id))).getSingleOrNull()) ??
+        UserRecord(
+          id: profile.id,
+          email: profile.email,
+          passwordHash: '',
+          salt: '',
+          nickname: profile.nickname,
+          createdAt: profile.createdAt,
+        );
+  }
+
+  /// 冷启动初始化：先完成单事务幂等种子导入，再优先在线校验远端会话、离线降级本地缓存恢复登录态。
+  Future<AuthSession?> restoreSession({
+    bool isOffline = false,
+    AssetBundle? bundle,
+  }) async {
     final prefs = await _tryGetPrefs();
     await SeedLoader.ensureSeeded(db, prefs: prefs, bundle: bundle);
 
@@ -101,25 +187,36 @@ class AuthRepository {
       return null;
     }
 
-    final verification = tokenService.verifyToken(savedToken, now: _clock());
-    if (!verification.isValid) {
+    final payload = _decodeJwtPayload(savedToken);
+    final nowSec = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
+    if (payload == null || nowSec > payload.exp) {
       await _tryRemoveToken(prefs);
       return null;
     }
 
-    final userId = verification.claims!.sub;
-    final user = await (db.select(
+    if (!isOffline) {
+      try {
+        final remoteProfile = await remote.fetchCurrentUser(token: savedToken);
+        final cachedUser = await _cacheUserProfile(remoteProfile);
+        return AuthSession(user: cachedUser, token: savedToken);
+      } on UnauthorizedException {
+        await _tryRemoveToken(prefs);
+        return null;
+      } on OfflineNetworkException {
+        // 网络不可用时无缝降级至本地离线会话恢复
+      }
+    }
+
+    final cachedUser = await (db.select(
       db.users,
-    )..where((tbl) => tbl.id.equals(userId))).getSingleOrNull();
-    if (user == null) {
-      await _tryRemoveToken(prefs);
+    )..where((tbl) => tbl.id.equals(payload.sub))).getSingleOrNull();
+    if (cachedUser == null) {
       return null;
     }
-
-    return AuthSession(user: user, token: savedToken);
+    return AuthSession(user: cachedUser, token: savedToken);
   }
 
-  /// 使用邮箱与密码校验本地账号并签发持久化 Token。
+  /// 通过远端接口校验邮箱密码并缓存会话与 Token。
   Future<AuthSession> login({
     required String email,
     required String password,
@@ -132,33 +229,21 @@ class AuthRepository {
       throw const AuthException('请输入密码');
     }
 
-    final user = await (db.select(
-      db.users,
-    )..where((tbl) => tbl.email.equals(normalizedEmail))).getSingleOrNull();
-    if (user == null) {
-      throw const AuthException('邮箱或密码错误');
+    final RemoteAuthResponse response;
+    try {
+      response = await remote.login(email: normalizedEmail, password: password);
+    } on RemoteAuthException catch (e) {
+      throw AuthException(e.message);
+    } on OfflineNetworkException {
+      throw const AuthException('当前处于离线模式，请联网后登录');
     }
 
-    final valid = PasswordHasher.verifyPassword(
-      password: password,
-      salt: user.salt,
-      expectedHash: user.passwordHash,
-    );
-    if (!valid) {
-      throw const AuthException('邮箱或密码错误');
-    }
-
-    final token = tokenService.issueToken(
-      userId: user.id,
-      email: user.email,
-      now: _clock(),
-    );
-    await _trySaveToken(token);
-
-    return AuthSession(user: user, token: token);
+    final cachedUser = await _cacheUserProfile(response.user);
+    await _trySaveToken(response.token);
+    return AuthSession(user: cachedUser, token: response.token);
   }
 
-  /// 注册新账号（加盐 SHA-256 入库）并自动签发登录 Token。
+  /// 通过远端接口注册新账号并自动缓存会话与 Token。
   Future<AuthSession> register({
     required String nickname,
     required String email,
@@ -181,63 +266,22 @@ class AuthRepository {
       throw const AuthException('两次输入的密码不一致');
     }
 
-    final now = _clock();
-    final userId = _uuid.v4();
-    final salt = PasswordHasher.generateSalt();
-    final passwordHash = PasswordHasher.hashPassword(password, salt);
-    final createdAt = now.millisecondsSinceEpoch;
-
-    final user = UserRecord(
-      id: userId,
-      email: normalizedEmail,
-      passwordHash: passwordHash,
-      salt: salt,
-      nickname: trimmedNickname,
-      createdAt: createdAt,
-    );
-
-    // 预先签发 Token（纯计算无副作用），避免用户落库后因签发步骤异常留下脏数据。
-    final token = tokenService.issueToken(
-      userId: user.id,
-      email: user.email,
-      now: now,
-    );
-
+    final RemoteAuthResponse response;
     try {
-      await db.transaction(() async {
-        final existing = await (db.select(
-          db.users,
-        )..where((tbl) => tbl.email.equals(normalizedEmail))).getSingleOrNull();
-        if (existing != null) {
-          throw const AuthException('该邮箱已被注册，请直接登录');
-        }
-
-        await db
-            .into(db.users)
-            .insert(
-              UsersCompanion.insert(
-                id: userId,
-                email: normalizedEmail,
-                passwordHash: passwordHash,
-                salt: salt,
-                nickname: trimmedNickname,
-                createdAt: createdAt,
-              ),
-            );
-      });
-    } on AuthException {
-      rethrow;
-    } on Object catch (error) {
-      final msg = error.toString().toLowerCase();
-      if (msg.contains('unique') && msg.contains('users.email')) {
-        throw const AuthException('该邮箱已被注册，请直接登录');
-      }
-      rethrow;
+      response = await remote.register(
+        nickname: trimmedNickname,
+        email: normalizedEmail,
+        password: password,
+      );
+    } on RemoteAuthException catch (e) {
+      throw AuthException(e.message);
+    } on OfflineNetworkException {
+      throw const AuthException('当前处于离线模式，请联网后注册');
     }
 
-    await _trySaveToken(token);
-
-    return AuthSession(user: user, token: token);
+    final cachedUser = await _cacheUserProfile(response.user);
+    await _trySaveToken(response.token);
+    return AuthSession(user: cachedUser, token: response.token);
   }
 
   /// 退出登录：仅清理持久化 Token，完整保留用户本地学习数据。

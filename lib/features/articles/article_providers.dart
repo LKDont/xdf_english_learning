@@ -113,6 +113,8 @@ class ArticleListController extends Notifier<ArticleListState> {
   String get _currentUserId =>
       ref.read(authControllerProvider).session?.user.id ?? '';
 
+  String? get _currentToken => ref.read(authControllerProvider).session?.token;
+
   Future<void> selectCategory(String category) async {
     if (category == state.category) {
       return;
@@ -129,8 +131,12 @@ class ArticleListController extends Notifier<ArticleListState> {
     await _loadFirstPage(showSkeleton: true);
   }
 
-  Future<void> _loadFirstPage({required bool showSkeleton}) async {
+  Future<void> _loadFirstPage({
+    required bool showSkeleton,
+    bool localOnly = false,
+  }) async {
     final token = ++_loadToken;
+    Future<void>? minDelayFuture;
     if (showSkeleton) {
       state = state.copyWith(
         isInitialLoading: true,
@@ -139,22 +145,34 @@ class ArticleListController extends Notifier<ArticleListState> {
       );
       final delay = ref.read(articleSkeletonDelayProvider);
       if (delay > Duration.zero) {
-        await Future<void>.delayed(delay);
-      }
-      if (_disposed || token != _loadToken) {
-        return;
+        minDelayFuture = Future<void>.delayed(delay);
       }
     }
 
-    final result = await ref
-        .read(articleRepositoryProvider)
-        .fetchPage(
-          userId: _currentUserId,
-          category: state.category,
-          difficulty: state.difficulty,
-          page: 0,
-          pageSize: pageSize,
-        );
+    final ArticlePageResult result;
+    try {
+      result = await ref
+          .read(articleRepositoryProvider)
+          .fetchPage(
+            userId: _currentUserId,
+            token: _currentToken,
+            isOffline: ref.read(connectivityProvider),
+            localOnly: localOnly,
+            category: state.category,
+            difficulty: state.difficulty,
+            page: 0,
+            pageSize: pageSize,
+          );
+    } on UnauthorizedException {
+      if (!_disposed && token == _loadToken) {
+        state = state.copyWith(isInitialLoading: false, isRefreshing: false);
+      }
+      return;
+    }
+
+    if (minDelayFuture != null) {
+      await minDelayFuture;
+    }
     if (_disposed || token != _loadToken) {
       return;
     }
@@ -180,22 +198,33 @@ class ArticleListController extends Notifier<ArticleListState> {
     state = state.copyWith(isLoadingMore: true);
 
     final delay = ref.read(articleLoadMoreDelayProvider);
-    if (delay > Duration.zero) {
-      await Future<void>.delayed(delay);
-      if (_disposed || token != _loadToken) {
-        return;
+    final minDelayFuture = delay > Duration.zero
+        ? Future<void>.delayed(delay)
+        : null;
+
+    final ArticlePageResult result;
+    try {
+      result = await ref
+          .read(articleRepositoryProvider)
+          .fetchPage(
+            userId: _currentUserId,
+            token: _currentToken,
+            isOffline: ref.read(connectivityProvider),
+            category: state.category,
+            difficulty: state.difficulty,
+            page: nextPage,
+            pageSize: pageSize,
+          );
+    } on UnauthorizedException {
+      if (!_disposed && token == _loadToken) {
+        state = state.copyWith(isLoadingMore: false);
       }
+      return;
     }
 
-    final result = await ref
-        .read(articleRepositoryProvider)
-        .fetchPage(
-          userId: _currentUserId,
-          category: state.category,
-          difficulty: state.difficulty,
-          page: nextPage,
-          pageSize: pageSize,
-        );
+    if (minDelayFuture != null) {
+      await minDelayFuture;
+    }
     if (_disposed || token != _loadToken) {
       return;
     }
@@ -225,6 +254,7 @@ class ArticleListController extends Notifier<ArticleListState> {
           .read(articleRepositoryProvider)
           .fetchPage(
             userId: _currentUserId,
+            localOnly: true,
             category: state.category,
             difficulty: state.difficulty,
             page: page,
@@ -273,7 +303,7 @@ class ArticleListController extends Notifier<ArticleListState> {
     }
 
     if (!_disposed) {
-      await _loadFirstPage(showSkeleton: false);
+      await _loadFirstPage(showSkeleton: false, localOnly: true);
     }
     return feedback;
   }

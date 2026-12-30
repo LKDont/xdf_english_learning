@@ -117,13 +117,20 @@ void main() {
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
       final tokenService = MockTokenService();
-      final repo = AuthRepository(db: db, tokenService: tokenService);
+      var offline = false;
+      final remote = MockRemoteDataSource(
+        tokenService: tokenService,
+        db: db,
+        isOffline: () => offline,
+        latency: Duration.zero,
+      );
+      final repo = AuthRepository(db: db, remote: remote);
 
       // 首次冷启动：自动导入种子且尚未登录
-      final initialSession = await repo.restoreSession();
+      final initialSession = await repo.restoreSession(isOffline: offline);
       expect(initialSession, isNull);
 
-      // 注册新账号成功并签发持久化 Token
+      // 注册新账号成功并签发持久化 Token（通过 RemoteDataSource.register）
       final registered = await repo.register(
         nickname: 'Alex',
         email: 'Alex@ReadFlow.app',
@@ -161,19 +168,30 @@ void main() {
         articleId: 'art-01',
       );
 
-      // 模拟冷启动恢复登录态（离线场景下不访问网络即可恢复）
-      final restored = await repo.restoreSession();
-      expect(restored, isNotNull);
-      expect(restored!.user.id, registered.user.id);
-      expect(restored.token, registered.token);
+      // 模拟离线冷启动恢复登录态（不访问远端即可凭本地缓存与 JWT 恢复）
+      offline = true;
+      final restoredOffline = await repo.restoreSession(isOffline: true);
+      expect(restoredOffline, isNotNull);
+      expect(restoredOffline!.user.id, registered.user.id);
+      expect(restoredOffline.token, registered.token);
 
-      // 退出登录仅清空 Token，保留 SQLite 中的用户学习记录
+      // 离线模式下不允许发起新的远端登录
+      await expectLater(
+        repo.login(
+          email: SeedLoader.demoUserEmail,
+          password: SeedLoader.demoUserPassword,
+        ),
+        throwsA(isA<AuthException>()),
+      );
+
+      // 恢复在线并退出登录：仅清空 Token，保留 SQLite 中的用户学习记录
+      offline = false;
       await repo.logout();
-      expect(await repo.restoreSession(), isNull);
+      expect(await repo.restoreSession(isOffline: false), isNull);
       expect(await db.select(db.readingProgress).get(), hasLength(1));
       expect(await db.select(db.vocabulary).get(), hasLength(1));
 
-      // 使用预置演示账号登录成功
+      // 使用预置演示账号通过 RemoteDataSource.login 登录成功
       final demoSession = await repo.login(
         email: SeedLoader.demoUserEmail,
         password: SeedLoader.demoUserPassword,
@@ -191,6 +209,7 @@ void main() {
           remoteDataSourceProvider.overrideWith((Ref ref) {
             return MockRemoteDataSource(
               tokenService: ref.watch(mockTokenServiceProvider),
+              db: db,
               isOffline: () => ref.read(connectivityProvider),
               latency: Duration.zero,
               onUnauthorized: () {
@@ -263,9 +282,15 @@ void main() {
         final db = AppDatabase.forTesting(NativeDatabase.memory());
         addTearDown(db.close);
         final tokenService = MockTokenService();
+        final remote = MockRemoteDataSource(
+          tokenService: tokenService,
+          db: db,
+          isOffline: () => false,
+          latency: Duration.zero,
+        );
         final repo = AuthRepository(
           db: db,
-          tokenService: tokenService,
+          remote: remote,
           prefsFactory: () => Future<SharedPreferences>.error(
             StateError('SharedPreferences unavailable'),
           ),

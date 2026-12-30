@@ -63,7 +63,7 @@ final Provider<AuthRepository> authRepositoryProvider =
     Provider<AuthRepository>((Ref ref) {
       return AuthRepository(
         db: ref.watch(appDatabaseProvider),
-        tokenService: ref.watch(mockTokenServiceProvider),
+        remote: ref.watch(remoteDataSourceProvider),
       );
     });
 
@@ -83,21 +83,16 @@ class AuthController extends Notifier<AuthState> {
 
   Future<void> bootstrap() async {
     try {
-      final session = await ref.read(authRepositoryProvider).restoreSession();
+      final isOffline = ref.read(connectivityProvider);
+      final session = await ref
+          .read(authRepositoryProvider)
+          .restoreSession(isOffline: isOffline);
       if (_disposed) {
         return;
       }
       if (session != null) {
         state = AuthState.authenticated(session);
-        if (ref.read(connectivityProvider)) {
-          unawaited(
-            ref.read(analyticsServiceProvider).track(
-              AnalyticsEventNames.offlineHit,
-              const <String, Object?>{'scene': 'auth'},
-            ),
-          );
-        }
-        if (ref.read(connectivityProvider)) {
+        if (isOffline) {
           unawaited(
             ref.read(analyticsServiceProvider).track(
               AnalyticsEventNames.offlineHit,
@@ -206,12 +201,13 @@ class AuthController extends Notifier<AuthState> {
 final NotifierProvider<AuthController, AuthState> authControllerProvider =
     NotifierProvider<AuthController, AuthState>(AuthController.new);
 
-/// 全局远端数据源 Provider（统一接入 Token 验签、断网拦截与 401 自动登出）。
+/// 全局远端数据源 Provider（接入真实后端时仅需在此替换为 HTTP/gRPC 实现）。
 final Provider<RemoteDataSource> remoteDataSourceProvider =
     Provider<RemoteDataSource>((Ref ref) {
       final tokenService = ref.watch(mockTokenServiceProvider);
       return MockRemoteDataSource(
         tokenService: tokenService,
+        db: ref.watch(appDatabaseProvider),
         isOffline: () => ref.read(connectivityProvider),
         onUnauthorized: () {
           unawaited(

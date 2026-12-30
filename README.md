@@ -40,11 +40,11 @@ ReadFlow 是一款基于 **Flutter 3.50.4 / Dart 3.14.4** 构建的跨平台英�
 | **默认昵称** | `Demo Reader` |
 | **自助注册** | 支持在注册页创建任意本地新账号（多账号阅读进度、生词本与同步出队数据在 SQLite 内按 `user_id` 严格隔离） |
 
-**本地 Mock 鉴权校验链路（`lib/core/utils/password_hasher.dart` + `lib/core/mock/mock_token_service.dart`）**：
-1. **密码加盐哈希**：注册/种子导入时使用 `Random.secure()` 生成 16 字节随机盐（hex 编码），计算 `SHA-256(password + salt)` 后与盐值一同存入 SQLite `users` 表；登录校验采用常量时间比较，杜绝明文存储。
-2. **类 JWT（HS256）Token 签发与验签**：登录/注册成功后生成 3 段标准无填充 Base64URL Token：`base64Url({"alg":"HS256","typ":"JWT"}).base64Url({"sub": userId, "email": email, "iat": ..., "exp": iat + 7d, "jti": uuidV4}).hmacSha256(secret)`，持久化至 `SharedPreferences`。
-3. **冷启动离线恢复**：重启 App 后优先完成单事务幂等种子导入，随后读取本地 Token → 执行三段格式校验、常量时间 HMAC-SHA256 验签与 `exp` 过期检查 → 核对 SQLite `users` 表存在对应 `sub` → 即使处于飞行模式也直接恢复登录态。
-4. **远端 401 拦截**：`MockRemoteDataSource` 的所有目录拉取、正文拉取与同步端点统一校验 `Authorization: Bearer <token>`，签名篡改或过期抛出 `UnauthorizedException(401)` 并回调 `AuthController.handleUnauthorized()` 自动清理失效凭证退回登录页。
+**统一远端契约与本地 Mock 鉴权链路（`RemoteDataSource` + `MockRemoteDataSource` + `PasswordHasher` + `MockTokenService`）**：
+1. **前后端边界解耦**：登录（`login`）、注册（`register`）、会话校验（`fetchCurrentUser`）、分页列表（`fetchArticlePage`）、关键词搜索（`searchArticles`）、正文拉取（`fetchArticleDetail`）与同步（`syncReadingProgress` / `syncVocabulary`）全部收口于 `RemoteDataSource` 抽象接口；业务 `AuthRepository` / `ArticleRepository` / `ReaderRepository` 仅负责「在线调用远端并写回本地 SQLite 缓存、离线无缝降级读本地」。未来接入真实服务器只需新增 `HttpRemoteDataSource implements RemoteDataSource` 并在 `remoteDataSourceProvider` 处替换一行实现。
+2. **密码加盐哈希与 HS256 Token 签发**：在 `MockRemoteDataSource` 内部使用 `Random.secure()` 生成 16 字节随机盐计算 `SHA-256(password + salt)`（常量时间校验），签发 3 段标准无填充 Base64URL JWT（`sub/email/iat/exp/jti` + HMAC-SHA256 签名），客户端将 Token 持久化至 `SharedPreferences` 并缓存用户公开资料到 SQLite。
+3. **冷启动在线校验 + 离线恢复**：重启 App 先完成单事务幂等种子导入并校验本地 JWT 格式与 `exp` 有效期；在线时调用 `remote.fetchCurrentUser(token)` 验签并刷新用户资料，处于飞行模式时直接凭本地缓存用户与有效 JWT 恢复登录态。
+4. **远端 401 拦截**：`MockRemoteDataSource` 的所有受保护端点统一校验 `Authorization: Bearer <token>`，签名篡改或过期抛出 `UnauthorizedException(401)` 并回调 `AuthController.handleUnauthorized()` 自动清理失效凭证退回登录页。
 
 ---
 
@@ -146,7 +146,7 @@ flowchart TB
     end
 
     subgraph Remote["可替换远端抽象层（RemoteDataSource）"]
-        MockAPI["MockRemoteDataSource (Bearer 401 / 断网拦截 / 版本升级)"]
+        MockAPI["MockRemoteDataSource (Auth / 分页 / 搜索 / 正文 / 同步 / 401)"]
         MockLog["MockAnalyticsEndpoint (event_id 幂等去重 / 失败模拟)"]
     end
 
@@ -154,7 +154,7 @@ flowchart TB
     Domain --> SQLite
     Domain --> KV
     Assets --> SQLite
-    Repos -. "在线按需缓存 / 刷新" .-> MockAPI
+    Repos -. "在线优先拉取并写回缓存 / 离线降级本地" .-> MockAPI
     Sync -. "出队同步 / 冲突收敛" .-> MockAPI
     Analytics -. "批量 20 条 / 指数退避" .-> MockLog
 ```

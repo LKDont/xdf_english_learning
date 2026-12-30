@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/router.dart';
 import '../../app/theme.dart';
+import '../../core/mock/connectivity_service.dart';
 import '../auth/auth_providers.dart';
 import 'article_models.dart';
 import 'article_providers.dart';
@@ -57,10 +58,16 @@ class _ArticleSearchPageState extends ConsumerState<ArticleSearchPage> {
       await ref.read(searchHistoryProvider.notifier).add(trimmed);
     }
 
-    final userId = ref.read(authControllerProvider).session?.user.id ?? '';
+    final session = ref.read(authControllerProvider).session;
+    final userId = session?.user.id ?? '';
     final found = await ref
         .read(articleRepositoryProvider)
-        .searchArticles(userId: userId, query: trimmed);
+        .searchArticles(
+          userId: userId,
+          token: session?.token,
+          isOffline: ref.read(connectivityProvider),
+          query: trimmed,
+        );
     if (!mounted || ticket != _searchTicket) {
       return;
     }

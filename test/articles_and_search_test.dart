@@ -120,16 +120,23 @@ void main() {
         await SeedLoader.ensureSeeded(db);
 
         final tokenService = MockTokenService();
+        final token = tokenService.issueToken(
+          userId: SeedLoader.demoUserId,
+          email: SeedLoader.demoUserEmail,
+        );
+        var offline = false;
         final remote = MockRemoteDataSource(
           tokenService: tokenService,
-          isOffline: () => false,
+          isOffline: () => offline,
           latency: Duration.zero,
         );
         final repo = ArticleRepository(db: db, remote: remote);
 
-        // 第 1 页 6 条（总数 16 条）
+        // 在线模式：通过 RemoteDataSource.fetchArticlePage 拉取第 1 页 6 条（总数 16 条）
         final page0 = await repo.fetchPage(
           userId: SeedLoader.demoUserId,
+          token: token,
+          isOffline: false,
           page: 0,
           pageSize: 6,
         );
@@ -137,19 +144,25 @@ void main() {
         expect(page0.hasMore, isTrue);
         expect(page0.totalCount, 16);
 
-        // 第 2 页 6 条
+        // 离线模式：无缝降级查询本地 SQLite 第 2 页 6 条
+        offline = true;
         final page1 = await repo.fetchPage(
           userId: SeedLoader.demoUserId,
+          token: token,
+          isOffline: true,
           page: 1,
           pageSize: 6,
         );
         expect(page1.items, hasLength(6));
         expect(page1.hasMore, isTrue);
         expect(page1.totalCount, 16);
+        offline = false;
 
         // 第 3 页 4 条（总计 16 条）
         final page2 = await repo.fetchPage(
           userId: SeedLoader.demoUserId,
+          token: token,
+          isOffline: false,
           page: 2,
           pageSize: 6,
         );

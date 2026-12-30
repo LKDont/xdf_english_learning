@@ -5,7 +5,9 @@ import '../../core/db/app_database.dart';
 import '../../core/mock/mock_remote_client.dart';
 import 'article_models.dart';
 
-/// 本地 SQLite 为单一数据源的文章分页、刷新、全文搜索与搜索历史仓库。
+/// 文章分页、刷新、全文搜索与搜索历史仓库：
+/// - 在线优先通过 [RemoteDataSource] 拉取远端分页与搜索结果并幂等写回本地 SQLite 缓存（保留正文与进度）；
+/// - 离线或网络异常时无缝降级查询本地 SQLite，保证 Offline-First 体验且可一键切换真实后端。
 class ArticleRepository {
   ArticleRepository({
     required this.db,
@@ -20,8 +22,174 @@ class ArticleRepository {
   final RemoteDataSource remote;
   final Future<SharedPreferences> Function() _prefsFactory;
 
-  /// 按分类与难度分页查询本地 SQLite 文章列表（左连接当前用户阅读进度，并返回筛选总数）。
+  /// 将远端返回的文章元信息批量幂等写入 SQLite（仅更新元信息与 `remote_version`，完整保留本地已缓存正文）。
+  Future<void> _upsertRemoteArticleMetas(List<RemoteArticleMeta> metas) async {
+    if (metas.isEmpty) {
+      return;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction(() async {
+      for (final meta in metas) {
+        final updated =
+            await (db.update(
+              db.articles,
+            )..where((tbl) => tbl.id.equals(meta.id))).write(
+              ArticlesCompanion(
+                title: Value<String>(meta.title),
+                subtitle: Value<String>(meta.subtitle),
+                summary: Value<String>(meta.summary),
+                coverAsset: Value<String>(meta.coverAsset),
+                category: Value<String>(meta.category),
+                difficulty: Value<String>(meta.difficulty),
+                wordCount: Value<int>(meta.wordCount),
+                estimatedMinutes: Value<int>(meta.estimatedMinutes),
+                publishedAt: Value<int>(meta.publishedAt),
+                remoteVersion: Value<int>(meta.remoteVersion),
+                updatedAt: Value<int>(nowMs),
+              ),
+            );
+        if (updated == 0) {
+          await db
+              .into(db.articles)
+              .insert(
+                ArticlesCompanion.insert(
+                  id: meta.id,
+                  title: meta.title,
+                  subtitle: meta.subtitle,
+                  summary: meta.summary,
+                  coverAsset: meta.coverAsset,
+                  category: meta.category,
+                  difficulty: meta.difficulty,
+                  wordCount: meta.wordCount,
+                  estimatedMinutes: meta.estimatedMinutes,
+                  publishedAt: meta.publishedAt,
+                  remoteVersion: Value<int>(meta.remoteVersion),
+                  updatedAt: nowMs,
+                ),
+                mode: InsertMode.insertOrIgnore,
+              );
+        }
+      }
+    });
+  }
+
+  /// 按指定文章 ID 顺序从 SQLite 加载缓存状态并左连接当前用户阅读进度。
+  Future<List<ArticleWithProgress>> _loadArticlesWithProgressByIds({
+    required String userId,
+    required List<String> articleIds,
+  }) async {
+    if (articleIds.isEmpty) {
+      return const <ArticleWithProgress>[];
+    }
+    final placeholders = List<String>.filled(articleIds.length, '?').join(', ');
+    final variables = <Variable<Object>>[
+      Variable.withString(userId),
+      ...articleIds.map(Variable.withString),
+    ];
+
+    final rows = await db
+        .customSelect(
+          '''
+          SELECT
+            a.id AS a_id,
+            a.title AS a_title,
+            a.subtitle AS a_subtitle,
+            a.summary AS a_summary,
+            a.content AS a_content,
+            a.cover_asset AS a_cover_asset,
+            a.category AS a_category,
+            a.difficulty AS a_difficulty,
+            a.word_count AS a_word_count,
+            a.estimated_minutes AS a_estimated_minutes,
+            a.published_at AS a_published_at,
+            a.remote_version AS a_remote_version,
+            a.cached_version AS a_cached_version,
+            a.is_cached AS a_is_cached,
+            a.cached_at AS a_cached_at,
+            a.updated_at AS a_updated_at,
+            p.user_id AS p_user_id,
+            p.article_id AS p_article_id,
+            p.progress_ratio AS p_progress_ratio,
+            p.scroll_offset AS p_scroll_offset,
+            p.anchor_paragraph_idx AS p_anchor_paragraph_idx,
+            p.is_completed AS p_is_completed,
+            p.completed_at AS p_completed_at,
+            p.total_read_seconds AS p_total_read_seconds,
+            p.last_read_at AS p_last_read_at,
+            p.version AS p_version,
+            p.sync_status AS p_sync_status
+          FROM articles a
+          LEFT JOIN reading_progress p
+            ON a.id = p.article_id AND p.user_id = ?
+          WHERE a.id IN ($placeholders)
+          ''',
+          variables: variables,
+          readsFrom: <ResultSetImplementation<dynamic, dynamic>>{
+            db.articles,
+            db.readingProgress,
+          },
+        )
+        .get();
+
+    final byId = <String, ArticleWithProgress>{
+      for (final row in rows) row.read<String>('a_id'): _mapRow(row),
+    };
+    return articleIds
+        .map((String id) => byId[id])
+        .whereType<ArticleWithProgress>()
+        .toList(growable: false);
+  }
+
+  /// 按分类与难度分页获取文章列表：
+  /// 在线且持有有效 Token 时调用 [RemoteDataSource.fetchArticlePage] 并写回本地缓存；
+  /// 离线、`localOnly` 或远端断网异常时自动降级查询本地 SQLite。
   Future<ArticlePageResult> fetchPage({
+    required String userId,
+    String? token,
+    bool isOffline = false,
+    bool localOnly = false,
+    String category = ArticleCategoryOption.all,
+    String difficulty = ArticleDifficultyOption.all,
+    required int page,
+    int pageSize = 6,
+  }) async {
+    if (!localOnly && !isOffline && token != null && token.trim().isNotEmpty) {
+      try {
+        final remotePage = await remote.fetchArticlePage(
+          token: token,
+          category: category,
+          difficulty: difficulty,
+          page: page,
+          pageSize: pageSize,
+        );
+        await _upsertRemoteArticleMetas(remotePage.items);
+        final items = await _loadArticlesWithProgressByIds(
+          userId: userId,
+          articleIds: remotePage.items
+              .map((RemoteArticleMeta m) => m.id)
+              .toList(growable: false),
+        );
+        return ArticlePageResult(
+          items: items,
+          hasMore: remotePage.hasMore,
+          totalCount: remotePage.totalCount,
+        );
+      } on OfflineNetworkException {
+        // 断网时无缝降级至本地 SQLite 缓存分页
+      }
+    }
+
+    return _fetchPageFromLocal(
+      userId: userId,
+      category: category,
+      difficulty: difficulty,
+      page: page,
+      pageSize: pageSize,
+    );
+  }
+
+  /// 纯本地 SQLite 分页查询（左连接当前用户阅读进度，并返回筛选总数）。
+  Future<ArticlePageResult> _fetchPageFromLocal({
     required String userId,
     String category = ArticleCategoryOption.all,
     String difficulty = ArticleDifficultyOption.all,
@@ -124,63 +292,37 @@ class ArticleRepository {
   /// 在线下拉刷新：同步远端最新元信息与 `remote_version`，保留本地已缓存正文。
   Future<int> refreshCatalogFromRemote({required String token}) async {
     final metas = await remote.fetchArticleCatalog(token: token);
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-
-    await db.transaction(() async {
-      for (final meta in metas) {
-        final updated =
-            await (db.update(
-              db.articles,
-            )..where((tbl) => tbl.id.equals(meta.id))).write(
-              ArticlesCompanion(
-                title: Value<String>(meta.title),
-                subtitle: Value<String>(meta.subtitle),
-                summary: Value<String>(meta.summary),
-                coverAsset: Value<String>(meta.coverAsset),
-                category: Value<String>(meta.category),
-                difficulty: Value<String>(meta.difficulty),
-                wordCount: Value<int>(meta.wordCount),
-                estimatedMinutes: Value<int>(meta.estimatedMinutes),
-                publishedAt: Value<int>(meta.publishedAt),
-                remoteVersion: Value<int>(meta.remoteVersion),
-                updatedAt: Value<int>(nowMs),
-              ),
-            );
-        if (updated == 0) {
-          await db
-              .into(db.articles)
-              .insert(
-                ArticlesCompanion.insert(
-                  id: meta.id,
-                  title: meta.title,
-                  subtitle: meta.subtitle,
-                  summary: meta.summary,
-                  coverAsset: meta.coverAsset,
-                  category: meta.category,
-                  difficulty: meta.difficulty,
-                  wordCount: meta.wordCount,
-                  estimatedMinutes: meta.estimatedMinutes,
-                  publishedAt: meta.publishedAt,
-                  remoteVersion: Value<int>(meta.remoteVersion),
-                  updatedAt: nowMs,
-                ),
-                mode: InsertMode.insertOrIgnore,
-              );
-        }
-      }
-    });
-
+    await _upsertRemoteArticleMetas(metas);
     return metas.length;
   }
 
-  /// 本地 SQLite 全文模糊搜索（不区分大小写，覆盖标题、副标题、摘要与已缓存正文）。
+  /// 全文模糊搜索：在线优先通过 [RemoteDataSource.searchArticles] 拉取并缓存远端命中项，
+  /// 再融合本地 SQLite 标题/副标题/摘要与已缓存正文检索结果；离线自动纯本地检索。
   Future<List<ArticleSearchResult>> searchArticles({
     required String userId,
+    String? token,
+    bool isOffline = false,
     required String query,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
       return const <ArticleSearchResult>[];
+    }
+
+    var remoteMatchedIds = const <String>{};
+    if (!isOffline && token != null && token.trim().isNotEmpty) {
+      try {
+        final remoteHits = await remote.searchArticles(
+          token: token,
+          query: trimmed,
+        );
+        await _upsertRemoteArticleMetas(remoteHits);
+        remoteMatchedIds = remoteHits
+            .map((RemoteArticleMeta m) => m.id)
+            .toSet();
+      } on OfflineNetworkException {
+        // 离线时自动降级本地 SQLite 全文检索
+      }
     }
 
     final escaped = trimmed
@@ -245,9 +387,27 @@ class ArticleRepository {
         .get();
 
     final lowerQuery = trimmed.toLowerCase();
-    return rows
-        .map((QueryRow row) {
-          final item = _mapRow(row);
+    final localItems = rows.map(_mapRow).toList();
+    final localIds = localItems.map((ArticleWithProgress e) => e.id).toSet();
+
+    // 若远端正文命中了本地尚未缓存正文的文章，将其并入搜索结果避免漏召回
+    final missingRemoteIds = remoteMatchedIds
+        .where((String id) => !localIds.contains(id))
+        .toList(growable: false);
+    if (missingRemoteIds.isNotEmpty) {
+      final extraItems = await _loadArticlesWithProgressByIds(
+        userId: userId,
+        articleIds: missingRemoteIds,
+      );
+      localItems.addAll(extraItems);
+      localItems.sort(
+        (ArticleWithProgress a, ArticleWithProgress b) =>
+            b.article.publishedAt.compareTo(a.article.publishedAt),
+      );
+    }
+
+    return localItems
+        .map((ArticleWithProgress item) {
           final titleOrSummaryHit =
               item.article.title.toLowerCase().contains(lowerQuery) ||
               item.article.summary.toLowerCase().contains(lowerQuery);

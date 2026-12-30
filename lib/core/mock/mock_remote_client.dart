@@ -1,6 +1,9 @@
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
+import '../db/app_database.dart';
 import '../db/seed_loader.dart';
+import '../utils/password_hasher.dart';
 import 'mock_token_service.dart';
 
 /// 远端鉴权失败异常（对应 HTTP 401）。
@@ -12,6 +15,17 @@ class UnauthorizedException implements Exception {
 
   @override
   String toString() => 'UnauthorizedException($statusCode): $message';
+}
+
+/// 远端认证业务异常（对应 HTTP 400 / 401 / 409，例如账号密码错误或邮箱已注册）。
+class RemoteAuthException implements Exception {
+  const RemoteAuthException(this.message, {this.statusCode = 400});
+
+  final int statusCode;
+  final String message;
+
+  @override
+  String toString() => 'RemoteAuthException($statusCode): $message';
 }
 
 /// 离线 / 模拟断网异常。
@@ -32,6 +46,42 @@ class RemoteNotFoundException implements Exception {
 
   @override
   String toString() => 'RemoteNotFoundException: $message';
+}
+
+/// 远端用户资料 DTO（仅包含安全可下发的公开资料，不含密码哈希或盐值）。
+class RemoteUserProfile {
+  const RemoteUserProfile({
+    required this.id,
+    required this.email,
+    required this.nickname,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String email;
+  final String nickname;
+  final int createdAt;
+}
+
+/// 远端登录 / 注册响应 DTO。
+class RemoteAuthResponse {
+  const RemoteAuthResponse({required this.user, required this.token});
+
+  final RemoteUserProfile user;
+  final String token;
+}
+
+/// 远端文章列表分页响应 DTO。
+class RemoteArticlePage {
+  const RemoteArticlePage({
+    required this.items,
+    required this.hasMore,
+    required this.totalCount,
+  });
+
+  final List<RemoteArticleMeta> items;
+  final bool hasMore;
+  final int totalCount;
 }
 
 /// 远端文章目录元信息。
@@ -215,10 +265,43 @@ class RemoteSyncResult<T> {
   final T serverState;
 }
 
-/// 远端数据源抽象接口（业务层仅依赖该抽象，便于替换真实后端）。
+/// 远端数据源抽象接口（业务层仅依赖该抽象，接入真实后端时只需替换 HTTP/gRPC 实现）。
 abstract class RemoteDataSource {
+  /// 邮箱密码登录（对应 `POST /auth/login`）。
+  Future<RemoteAuthResponse> login({
+    required String email,
+    required String password,
+  });
+
+  /// 新账号注册（对应 `POST /auth/register`）。
+  Future<RemoteAuthResponse> register({
+    required String nickname,
+    required String email,
+    required String password,
+  });
+
+  /// 校验当前会话 Token 并拉取最新用户资料（对应 `GET /auth/me`）。
+  Future<RemoteUserProfile> fetchCurrentUser({required String token});
+
+  /// 按分类与难度分页拉取文章列表（对应 `GET /articles?category=&difficulty=&page=&page_size=`）。
+  Future<RemoteArticlePage> fetchArticlePage({
+    required String token,
+    String category = 'all',
+    String difficulty = 'all',
+    required int page,
+    int pageSize = 6,
+  });
+
+  /// 远端关键词检索文章（对应 `GET /articles/search?q=`）。
+  Future<List<RemoteArticleMeta>> searchArticles({
+    required String token,
+    required String query,
+  });
+
+  /// 拉取全量文章目录元信息（用于全量刷新与版本检查）。
   Future<List<RemoteArticleMeta>> fetchArticleCatalog({required String token});
 
+  /// 按需拉取单篇文章完整正文（对应 `GET /articles/:id`）。
   Future<RemoteArticleDetail> fetchArticleDetail({
     required String token,
     required String articleId,
@@ -242,24 +325,72 @@ abstract class RemoteDataSource {
   int bumpArticleRemoteVersion(String articleId, {String? appendedNote});
 }
 
-/// 零后端本地 Mock 远端数据源实现。
+class _MockUserAccount {
+  const _MockUserAccount({
+    required this.id,
+    required this.email,
+    required this.passwordHash,
+    required this.salt,
+    required this.nickname,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String email;
+  final String passwordHash;
+  final String salt;
+  final String nickname;
+  final int createdAt;
+
+  RemoteUserProfile toProfile() => RemoteUserProfile(
+    id: id,
+    email: email,
+    nickname: nickname,
+    createdAt: createdAt,
+  );
+}
+
+/// 零后端本地 Mock 远端数据源实现：
+/// 统一承载 Mock 鉴权（密码哈希校验 / JWT 签发与验签）、分页/搜索文章接口、版本升级与同步冲突模拟。
 class MockRemoteDataSource implements RemoteDataSource {
   MockRemoteDataSource({
     required this.tokenService,
     required this.isOffline,
+    this.db,
     this.latency = const Duration(milliseconds: 180),
     this.bundle,
     this.onUnauthorized,
+    Uuid? uuid,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _uuid = uuid ?? const Uuid(),
+       _clock = clock ?? DateTime.now {
+    final demoSalt = PasswordHasher.generateSalt();
+    _memoryUsersByEmail[SeedLoader.demoUserEmail] = _MockUserAccount(
+      id: SeedLoader.demoUserId,
+      email: SeedLoader.demoUserEmail,
+      passwordHash: PasswordHasher.hashPassword(
+        SeedLoader.demoUserPassword,
+        demoSalt,
+      ),
+      salt: demoSalt,
+      nickname: SeedLoader.demoUserNickname,
+      createdAt: 1767000000000,
+    );
+  }
 
   final MockTokenService tokenService;
   final bool Function() isOffline;
+
+  /// 可选注入本地 SQLite 作为 Mock 服务端账号持久化存储，使零后端模式下注册的账号重启后仍可登录。
+  final AppDatabase? db;
   final Duration latency;
   final AssetBundle? bundle;
   final void Function()? onUnauthorized;
+  final Uuid _uuid;
   final DateTime Function() _clock;
 
+  final Map<String, _MockUserAccount> _memoryUsersByEmail =
+      <String, _MockUserAccount>{};
   final Map<String, int> _versionDelta = <String, int>{};
   final Map<String, List<String>> _appendedNotes = <String, List<String>>{};
   final Map<String, RemoteReadingProgressPayload> _remoteProgress =
@@ -329,16 +460,174 @@ class MockRemoteDataSource implements RemoteDataSource {
     }
   }
 
+  Future<_MockUserAccount?> _findAccountByEmail(String normalizedEmail) async {
+    final database = db;
+    if (database != null) {
+      final record = await (database.select(
+        database.users,
+      )..where((tbl) => tbl.email.equals(normalizedEmail))).getSingleOrNull();
+      if (record != null) {
+        return _MockUserAccount(
+          id: record.id,
+          email: record.email,
+          passwordHash: record.passwordHash,
+          salt: record.salt,
+          nickname: record.nickname,
+          createdAt: record.createdAt,
+        );
+      }
+      return null;
+    }
+    return _memoryUsersByEmail[normalizedEmail];
+  }
+
+  Future<_MockUserAccount?> _findAccountById(String userId) async {
+    final database = db;
+    if (database != null) {
+      final record = await (database.select(
+        database.users,
+      )..where((tbl) => tbl.id.equals(userId))).getSingleOrNull();
+      if (record != null) {
+        return _MockUserAccount(
+          id: record.id,
+          email: record.email,
+          passwordHash: record.passwordHash,
+          salt: record.salt,
+          nickname: record.nickname,
+          createdAt: record.createdAt,
+        );
+      }
+      return null;
+    }
+    for (final account in _memoryUsersByEmail.values) {
+      if (account.id == userId) {
+        return account;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _persistAccount(_MockUserAccount account) async {
+    final database = db;
+    if (database != null) {
+      await database.transaction(() async {
+        final existing = await (database.select(
+          database.users,
+        )..where((tbl) => tbl.email.equals(account.email))).getSingleOrNull();
+        if (existing != null) {
+          throw const RemoteAuthException('该邮箱已被注册，请直接登录', statusCode: 409);
+        }
+        await database
+            .into(database.users)
+            .insert(
+              UsersCompanion.insert(
+                id: account.id,
+                email: account.email,
+                passwordHash: account.passwordHash,
+                salt: account.salt,
+                nickname: account.nickname,
+                createdAt: account.createdAt,
+              ),
+            );
+      });
+      return;
+    }
+    if (_memoryUsersByEmail.containsKey(account.email)) {
+      throw const RemoteAuthException('该邮箱已被注册，请直接登录', statusCode: 409);
+    }
+    _memoryUsersByEmail[account.email] = account;
+  }
+
   @override
-  Future<List<RemoteArticleMeta>> fetchArticleCatalog({
-    required String token,
+  Future<RemoteAuthResponse> login({
+    required String email,
+    required String password,
   }) async {
     _ensureOnline();
-    _authorize(token);
     await _simulateLatency();
 
+    final normalizedEmail = email.trim().toLowerCase();
+    final account = await _findAccountByEmail(normalizedEmail);
+    if (account == null) {
+      throw const RemoteAuthException('邮箱或密码错误', statusCode: 401);
+    }
+    final valid = PasswordHasher.verifyPassword(
+      password: password,
+      salt: account.salt,
+      expectedHash: account.passwordHash,
+    );
+    if (!valid) {
+      throw const RemoteAuthException('邮箱或密码错误', statusCode: 401);
+    }
+
+    final token = tokenService.issueToken(
+      userId: account.id,
+      email: account.email,
+      now: _clock(),
+    );
+    return RemoteAuthResponse(user: account.toProfile(), token: token);
+  }
+
+  @override
+  Future<RemoteAuthResponse> register({
+    required String nickname,
+    required String email,
+    required String password,
+  }) async {
+    _ensureOnline();
+    await _simulateLatency();
+
+    final normalizedEmail = email.trim().toLowerCase();
+    final trimmedNickname = nickname.trim();
+    final now = _clock();
+    final salt = PasswordHasher.generateSalt();
+    final account = _MockUserAccount(
+      id: _uuid.v4(),
+      email: normalizedEmail,
+      passwordHash: PasswordHasher.hashPassword(password, salt),
+      salt: salt,
+      nickname: trimmedNickname,
+      createdAt: now.millisecondsSinceEpoch,
+    );
+
+    final token = tokenService.issueToken(
+      userId: account.id,
+      email: account.email,
+      now: now,
+    );
+
+    try {
+      await _persistAccount(account);
+    } on RemoteAuthException {
+      rethrow;
+    } on Object catch (error) {
+      final msg = error.toString().toLowerCase();
+      if (msg.contains('unique') && msg.contains('users.email')) {
+        throw const RemoteAuthException('该邮箱已被注册，请直接登录', statusCode: 409);
+      }
+      rethrow;
+    }
+
+    return RemoteAuthResponse(user: account.toProfile(), token: token);
+  }
+
+  @override
+  Future<RemoteUserProfile> fetchCurrentUser({required String token}) async {
+    _ensureOnline();
+    final claims = _authorize(token);
+    await _simulateLatency();
+
+    final account = await _findAccountById(claims.sub);
+    if (account == null) {
+      onUnauthorized?.call();
+      throw const UnauthorizedException('账号不存在或已失效，请重新登录');
+    }
+    return account.toProfile();
+  }
+
+  Future<List<RemoteArticleMeta>> _loadAllRemoteMetas() async {
     final rawList = await SeedLoader.loadSeedArticlesJson(bundle: bundle);
-    return rawList
+    final metas = rawList
         .map((Map<String, dynamic> item) {
           final id = item['id'] as String;
           final baseVersion = item['remote_version'] as int? ?? 1;
@@ -358,6 +647,112 @@ class MockRemoteDataSource implements RemoteDataSource {
           );
         })
         .toList(growable: false);
+    metas.sort(
+      (RemoteArticleMeta a, RemoteArticleMeta b) =>
+          b.publishedAt.compareTo(a.publishedAt),
+    );
+    return metas;
+  }
+
+  @override
+  Future<RemoteArticlePage> fetchArticlePage({
+    required String token,
+    String category = 'all',
+    String difficulty = 'all',
+    required int page,
+    int pageSize = 6,
+  }) async {
+    _ensureOnline();
+    _authorize(token);
+    await _simulateLatency();
+
+    final all = await _loadAllRemoteMetas();
+    final filtered = all
+        .where((RemoteArticleMeta meta) {
+          final matchCategory = category == 'all' || meta.category == category;
+          final matchDifficulty =
+              difficulty == 'all' || meta.difficulty == difficulty;
+          return matchCategory && matchDifficulty;
+        })
+        .toList(growable: false);
+
+    final totalCount = filtered.length;
+    final start = page * pageSize;
+    if (start >= totalCount) {
+      return RemoteArticlePage(
+        items: const <RemoteArticleMeta>[],
+        hasMore: false,
+        totalCount: totalCount,
+      );
+    }
+    final end = (start + pageSize).clamp(0, totalCount);
+    return RemoteArticlePage(
+      items: filtered.sublist(start, end),
+      hasMore: end < totalCount,
+      totalCount: totalCount,
+    );
+  }
+
+  @override
+  Future<List<RemoteArticleMeta>> searchArticles({
+    required String token,
+    required String query,
+  }) async {
+    _ensureOnline();
+    _authorize(token);
+    await _simulateLatency();
+
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      return const <RemoteArticleMeta>[];
+    }
+
+    final rawList = await SeedLoader.loadSeedArticlesJson(bundle: bundle);
+    final matched = <RemoteArticleMeta>[];
+    for (final item in rawList) {
+      final title = (item['title'] as String).toLowerCase();
+      final subtitle = (item['subtitle'] as String).toLowerCase();
+      final summary = (item['summary'] as String).toLowerCase();
+      final content = (item['content'] as String? ?? '').toLowerCase();
+      if (title.contains(trimmed) ||
+          subtitle.contains(trimmed) ||
+          summary.contains(trimmed) ||
+          content.contains(trimmed)) {
+        final id = item['id'] as String;
+        final baseVersion = item['remote_version'] as int? ?? 1;
+        final extraVersion = _versionDelta[id] ?? 0;
+        matched.add(
+          RemoteArticleMeta(
+            id: id,
+            title: item['title'] as String,
+            subtitle: item['subtitle'] as String,
+            summary: item['summary'] as String,
+            coverAsset: item['cover_asset'] as String,
+            category: item['category'] as String,
+            difficulty: item['difficulty'] as String,
+            wordCount: item['word_count'] as int,
+            estimatedMinutes: item['estimated_minutes'] as int,
+            publishedAt: item['published_at'] as int,
+            remoteVersion: baseVersion + extraVersion,
+          ),
+        );
+      }
+    }
+    matched.sort(
+      (RemoteArticleMeta a, RemoteArticleMeta b) =>
+          b.publishedAt.compareTo(a.publishedAt),
+    );
+    return matched;
+  }
+
+  @override
+  Future<List<RemoteArticleMeta>> fetchArticleCatalog({
+    required String token,
+  }) async {
+    _ensureOnline();
+    _authorize(token);
+    await _simulateLatency();
+    return _loadAllRemoteMetas();
   }
 
   @override

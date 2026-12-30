@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/theme.dart';
 import '../../core/analytics/analytics_models.dart';
 import '../../core/analytics/analytics_providers.dart';
-import '../../core/mock/connectivity_service.dart';
 import '../../core/mock/mock_remote_client.dart';
 import '../../core/mock/sync_engine.dart';
 import '../auth/auth_providers.dart';
@@ -203,17 +202,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     );
   }
 
-  void _handleOfflineToggle(bool nextOffline) {
-    final wasOffline = ref.read(connectivityProvider);
-    ref.read(connectivityProvider.notifier).setSimulatedOffline(nextOffline);
-    if (wasOffline && !nextOffline) {
-      unawaited(ref.read(analyticsServiceProvider).flushNow());
-      _showSnack('已恢复在线，正在补报离线埋点');
-    } else if (nextOffline) {
-      _showSnack('已开启模拟断网 / 飞行模式');
-    }
-  }
-
   void _showSnack(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -237,7 +225,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
         ref.watch(analyticsQueueStatsProvider).value ??
         AnalyticsQueueStats.empty;
     final readerSettings = ref.watch(readerSettingsProvider);
-    final isOffline = ref.watch(connectivityProvider);
 
     final nickname = user?.nickname ?? 'Reader';
     final email = user?.email ?? '';
@@ -469,18 +456,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                       ],
                     ),
                     onTap: _openAnalyticsDebug,
-                  ),
-                  Divider(color: colors.hairline, indent: 16, endIndent: 16),
-                  _ProfileSettingRow(
-                    key: const Key('profile_offline_row'),
-                    title: '模拟断网 / 飞行模式',
-                    trailing: Switch(
-                      key: const Key('profile_offline_switch'),
-                      value: isOffline,
-                      activeThumbColor: colors.accent,
-                      activeTrackColor: colors.accent.withValues(alpha: 0.28),
-                      onChanged: _handleOfflineToggle,
-                    ),
                   ),
                 ],
               ),

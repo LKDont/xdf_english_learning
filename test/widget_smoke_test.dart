@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,12 +25,176 @@ import 'package:xdf_english_learning/features/reader/article_reader_page.dart';
 import 'package:xdf_english_learning/features/reader/widgets/completion_celebration_dialog.dart';
 import 'package:xdf_english_learning/features/vocabulary/vocabulary_list_page.dart';
 
+class _FakeSystemConnectivityMonitor implements SystemConnectivityMonitor {
+  _FakeSystemConnectivityMonitor({
+    List<ConnectivityResult> initialResults = const <ConnectivityResult>[
+      ConnectivityResult.wifi,
+    ],
+    this.throwMissingPlugin = false,
+  }) : _current = initialResults;
+
+  final StreamController<List<ConnectivityResult>> _controller =
+      StreamController<List<ConnectivityResult>>.broadcast();
+  List<ConnectivityResult> _current;
+  final bool throwMissingPlugin;
+
+  void emit(List<ConnectivityResult> results) {
+    _current = results;
+    if (!_controller.isClosed) {
+      _controller.add(results);
+    }
+  }
+
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() async {
+    if (throwMissingPlugin) {
+      throw MissingPluginException('No connectivity_plus implementation');
+    }
+    return _current;
+  }
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged {
+    if (throwMissingPlugin) {
+      throw MissingPluginException('No connectivity_plus stream');
+    }
+    return _controller.stream;
+  }
+
+  Future<void> dispose() => _controller.close();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  group('NetworkStatusState & system connectivity monitoring', () {
+    test(
+      'evaluates all four systemOffline || simulatedOffline combinations',
+      () {
+        const bothOnline = NetworkStatusState(
+          systemOffline: false,
+          simulatedOffline: false,
+        );
+        const systemOnly = NetworkStatusState(
+          systemOffline: true,
+          simulatedOffline: false,
+        );
+        const simulatedOnly = NetworkStatusState(
+          systemOffline: false,
+          simulatedOffline: true,
+        );
+        const bothOffline = NetworkStatusState(
+          systemOffline: true,
+          simulatedOffline: true,
+        );
+
+        expect(bothOnline.isOffline, isFalse);
+        expect(systemOnly.isOffline, isTrue);
+        expect(simulatedOnly.isOffline, isTrue);
+        expect(bothOffline.isOffline, isTrue);
+
+        // 验证 connectivity_plus 结果解析规则
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[],
+          ),
+          isTrue,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.none],
+          ),
+          isTrue,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.wifi],
+          ),
+          isFalse,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.mobile],
+          ),
+          isFalse,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.ethernet],
+          ),
+          isFalse,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.vpn],
+          ),
+          isFalse,
+        );
+        expect(
+          SystemConnectivityMonitor.isSystemOfflineFromResults(
+            const <ConnectivityResult>[ConnectivityResult.other],
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('syncs connectivityProvider with system stream changes, manual switch, and MissingPluginException fallback', () async {
+      final fakeMonitor = _FakeSystemConnectivityMonitor();
+      addTearDown(fakeMonitor.dispose);
+
+      final container = ProviderContainer(
+        overrides: [
+          systemConnectivityMonitorProvider.overrideWithValue(fakeMonitor),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      expect(container.read(connectivityProvider), isFalse);
+      await Future<void>.delayed(Duration.zero);
+
+      // 1. 系统断网（如打开飞行模式）
+      fakeMonitor.emit(const <ConnectivityResult>[ConnectivityResult.none]);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(networkStatusProvider).systemOffline, isTrue);
+      expect(container.read(networkStatusProvider).simulatedOffline, isFalse);
+      expect(container.read(connectivityProvider), isTrue);
+
+      // 2. 同时打开模拟断网，随后系统恢复 Wi-Fi -> 仍保持离线（模拟开关兜底）
+      container.read(networkStatusProvider.notifier).setSimulatedOffline(true);
+      fakeMonitor.emit(const <ConnectivityResult>[ConnectivityResult.wifi]);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(networkStatusProvider).systemOffline, isFalse);
+      expect(container.read(networkStatusProvider).simulatedOffline, isTrue);
+      expect(container.read(connectivityProvider), isTrue);
+
+      // 3. 关闭模拟断网 -> 恢复综合在线
+      container.read(networkStatusProvider.notifier).setSimulatedOffline(false);
+      expect(container.read(connectivityProvider), isFalse);
+
+      // 4. MissingPluginException 场景优雅回退为在线不抛异常
+      final missingMonitor = _FakeSystemConnectivityMonitor(
+        throwMissingPlugin: true,
+      );
+      addTearDown(missingMonitor.dispose);
+      final fallbackContainer = ProviderContainer(
+        overrides: [
+          systemConnectivityMonitorProvider.overrideWithValue(missingMonitor),
+        ],
+      );
+      addTearDown(fallbackContainer.dispose);
+      expect(fallbackContainer.read(connectivityProvider), isFalse);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        fallbackContainer.read(networkStatusProvider).systemOffline,
+        isFalse,
+      );
+    });
+  });
+
   group('ReadFlow E2E Offline-First Smoke Test', () {
     testWidgets(
-      'completes login validation, airplane-mode offline reading, completion celebration, and SQL analytics verification',
+      'completes login, system airplane-mode offline reading, completion celebration, SQL dashboard, and auto-flush on reconnect',
       (WidgetTester tester) async {
         SharedPreferences.setMockInitialValues(<String, Object>{});
         tester.view.physicalSize = const Size(430, 932);
@@ -36,11 +204,15 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
         final db = AppDatabase.forTesting(NativeDatabase.memory());
+        final fakeMonitor = _FakeSystemConnectivityMonitor();
+        final endpoint = MockAnalyticsEndpoint();
 
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
               appDatabaseProvider.overrideWithValue(db),
+              systemConnectivityMonitorProvider.overrideWithValue(fakeMonitor),
+              mockAnalyticsEndpointProvider.overrideWithValue(endpoint),
               remoteDataSourceProvider.overrideWith((Ref ref) {
                 return MockRemoteDataSource(
                   tokenService: ref.watch(mockTokenServiceProvider),
@@ -52,7 +224,7 @@ void main() {
                 final svc = AnalyticsService(
                   db: db,
                   sessionManager: ref.watch(sessionManagerProvider),
-                  endpoint: ref.watch(mockAnalyticsEndpointProvider),
+                  endpoint: endpoint,
                   isOffline: () => ref.read(connectivityProvider),
                   currentUserId: () =>
                       ref.read(authControllerProvider).session?.user.id ?? '',
@@ -111,7 +283,7 @@ void main() {
         expect(find.byType(MainShellPage), findsOneWidget);
         expect(find.text('发现阅读'), findsOneWidget);
 
-        // 3. 切至「我的」Tab 并开启「模拟断网 / 飞行模式」
+        // 3. 切至「我的」Tab，断言不再渲染「模拟断网 / 飞行模式」开关
         await tester.tap(find.text('我的'));
         await tester.pump();
         await tester.runAsync(
@@ -120,24 +292,18 @@ void main() {
         await tester.pump();
 
         expect(find.byType(ProfilePage), findsOneWidget);
-        final profileScroll = find.descendant(
-          of: find.byType(ProfilePage),
-          matching: find.byType(Scrollable),
-        );
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('profile_offline_switch')),
-          200,
-          scrollable: profileScroll,
-        );
-        await tester.ensureVisible(
-          find.byKey(const Key('profile_offline_switch')),
-        );
-        await tester.pump();
-        await tester.tap(find.byKey(const Key('profile_offline_switch')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byKey(const Key('profile_offline_switch')), findsNothing);
+        expect(find.text('模拟断网 / 飞行模式'), findsNothing);
 
-        // 4. 切回「阅读」Tab：验证预缓存标签与未缓存文章离线友好提示
+        // 4. 模拟手机开启真实系统飞行模式（系统网络回调 ConnectivityResult.none）
+        fakeMonitor.emit(const <ConnectivityResult>[ConnectivityResult.none]);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        );
+        await tester.pump();
+
+        // 切回「阅读」Tab：验证预缓存标签与未缓存文章离线友好提示
         await tester.tap(find.text('阅读'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
@@ -280,7 +446,7 @@ void main() {
         await tester.pump();
         expect(find.byType(VocabularyListPage), findsOneWidget);
 
-        // 7. 切至「我的」Tab：验证「已精读」已实时更新为 1 篇，并进入埋点调试与 3 项 SQL 看板
+        // 7. 切至「我的」Tab：验证「已精读」更新为 1 篇，进入埋点调试页验证「系统离线」状态与 3 项 SQL 看板
         await tester.tap(find.text('我的'));
         await tester.pump();
         await tester.runAsync(
@@ -288,6 +454,10 @@ void main() {
         );
         await tester.pump();
 
+        final profileScroll = find.descendant(
+          of: find.byType(ProfilePage),
+          matching: find.byType(Scrollable),
+        );
         await tester.scrollUntilVisible(
           find.byKey(const Key('profile_overview_card')),
           -200,
@@ -313,7 +483,12 @@ void main() {
         await tester.pump();
 
         expect(find.byType(AnalyticsDebugPage), findsOneWidget);
-        expect(find.text('离线'), findsOneWidget);
+        expect(find.text('系统离线'), findsOneWidget);
+        expect(find.text('当前设备系统已断网'), findsOneWidget);
+        final debugSwitch = tester.widget<Switch>(
+          find.byKey(const Key('debug_offline_switch')),
+        );
+        expect(debugSwitch.value, isFalse);
         expect(
           find.byKey(const Key('debug_last_receipt_banner')),
           findsOneWidget,
@@ -344,10 +519,47 @@ void main() {
         );
         expect(find.byKey(const Key('sql_difficulty_card')), findsOneWidget);
 
-        // 安全卸载所有 Drift 流并释放内存库
+        // 8. 模拟关闭系统飞行模式恢复 Wi-Fi -> 自动切换为「在线」并自动触发埋点补报
+        fakeMonitor.emit(const <ConnectivityResult>[ConnectivityResult.wifi]);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 140)),
+        );
+        await tester.pump();
+
+        expect(find.text('在线'), findsOneWidget);
+        expect(find.text('当前设备系统已断网'), findsNothing);
+        expect(endpoint.receivedUniqueCount, greaterThan(0));
+        final remainingPending = await tester.runAsync(
+          () =>
+              (db.select(db.analyticsEvents)..where(
+                    (AnalyticsEvents tbl) => tbl.status.equals('pending'),
+                  ))
+                  .get(),
+        );
+        expect(remainingPending, isEmpty);
+
+        // 9. 开启调试页「模拟断网」开关 -> 顶部胶囊切换为「模拟离线」
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('debug_offline_switch')),
+          -220,
+          scrollable: debugScroll,
+        );
+        await tester.ensureVisible(
+          find.byKey(const Key('debug_offline_switch')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('debug_offline_switch')));
+        await tester.pump();
+        expect(find.text('模拟离线'), findsOneWidget);
+
+        // 安全卸载所有 Drift 流并释放内存库与模拟流
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 500));
-        await tester.runAsync(db.close);
+        await tester.runAsync(() async {
+          await fakeMonitor.dispose();
+          await db.close();
+        });
       },
     );
   });

@@ -107,7 +107,12 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
   @override
   Widget build(BuildContext context) {
     final colors = context.readFlowColors;
-    final isOffline = ref.watch(connectivityProvider);
+    final networkStatus = ref.watch(networkStatusProvider);
+    final isOffline = networkStatus.isOffline;
+    final statusLabel = !isOffline
+        ? '在线'
+        : (networkStatus.systemOffline ? '系统离线' : '模拟离线');
+    final statusColor = isOffline ? colors.accent : colors.success;
     final queueStats =
         ref.watch(analyticsQueueStatsProvider).value ??
         AnalyticsQueueStats.empty;
@@ -147,8 +152,7 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  color: (isOffline ? colors.accent : colors.success)
-                      .withValues(alpha: 0.14),
+                  color: statusColor.withValues(alpha: 0.14),
                   borderRadius: ReadFlowRadius.chipBorderRadius,
                 ),
                 child: Row(
@@ -159,16 +163,16 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
                       height: 6,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: isOffline ? colors.accent : colors.success,
+                        color: statusColor,
                       ),
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      isOffline ? '离线' : '在线',
+                      statusLabel,
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: isOffline ? colors.accent : colors.success,
+                        color: statusColor,
                       ),
                     ),
                   ],
@@ -269,13 +273,17 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
                     const SizedBox(height: 10),
                     _DebugSwitchRow(
                       title: '模拟断网 / 离线模式',
-                      value: isOffline,
+                      subtitle: networkStatus.systemOffline
+                          ? '当前设备系统已断网'
+                          : null,
+                      value: networkStatus.simulatedOffline,
                       switchKey: const Key('debug_offline_switch'),
                       onChanged: (bool value) {
                         ref
-                            .read(connectivityProvider.notifier)
+                            .read(networkStatusProvider.notifier)
                             .setSimulatedOffline(value);
-                        if (!value) {
+                        if (!value &&
+                            !ref.read(networkStatusProvider).isOffline) {
                           unawaited(
                             ref.read(analyticsServiceProvider).flushNow(),
                           );
@@ -465,9 +473,11 @@ class _DebugSwitchRow extends StatelessWidget {
     required this.value,
     required this.switchKey,
     required this.onChanged,
+    this.subtitle,
   });
 
   final String title;
+  final String? subtitle;
   final bool value;
   final Key switchKey;
   final ValueChanged<bool> onChanged;
@@ -478,13 +488,30 @@ class _DebugSwitchRow extends StatelessWidget {
     return Row(
       children: <Widget>[
         Expanded(
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-              color: colors.inkPrimary,
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: colors.inkPrimary,
+                ),
+              ),
+              if (subtitle != null) ...<Widget>[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.accent,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
         Switch(

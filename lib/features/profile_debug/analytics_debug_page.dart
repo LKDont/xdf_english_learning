@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:drift/drift.dart' hide Column;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,9 +9,7 @@ import '../../app/theme.dart';
 import '../../core/analytics/analytics_models.dart';
 import '../../core/analytics/analytics_providers.dart';
 import '../../core/db/app_database.dart';
-import '../../core/db/database_providers.dart';
 import '../../core/mock/connectivity_service.dart';
-import '../auth/auth_providers.dart';
 
 /// 埋点调试与本地 SQLite 数据分析看板（严格对齐 `05_profile_and_analytics_debug.jpg` 右侧基准）。
 class AnalyticsDebugPage extends ConsumerStatefulWidget {
@@ -93,22 +90,6 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
         });
       }
     }
-  }
-
-  Future<void> _handleBumpArticleVersion() async {
-    const targetId = 'art-01';
-    final remote = ref.read(remoteDataSourceProvider);
-    final nextVersion = remote.bumpArticleRemoteVersion(targetId);
-
-    // 同步更新本地 articles.remote_version，便于联网打开 art-01 时直观触发版本缓存拉新
-    final db = ref.read(appDatabaseProvider);
-    await (db.update(db.articles)..where((tbl) => tbl.id.equals(targetId)))
-        .write(ArticlesCompanion(remoteVersion: Value<int>(nextVersion)));
-
-    if (!mounted) {
-      return;
-    }
-    _showSnack('已模拟后台将 art-01 升级至 v$nextVersion，联网打开文章即可验证拉新');
   }
 
   void _showSnack(String message) {
@@ -333,20 +314,6 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
                               ),
                             )
                           : const Text('立即批量上报'),
-                    ),
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      key: const Key('debug_bump_article_version_button'),
-                      onPressed: () => unawaited(_handleBumpArticleVersion()),
-                      icon: const Icon(
-                        Icons.system_update_alt_rounded,
-                        size: 17,
-                      ),
-                      label: const Text('模拟后台更新文章版本'),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(40),
-                        side: BorderSide(color: colors.hairline),
-                      ),
                     ),
                   ],
                 ),
@@ -635,35 +602,49 @@ class _DailyReadingBarCard extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: <Widget>[
-                            Text(
-                              isPeak && topLabel.isNotEmpty ? topLabel : ' ',
-                              maxLines: 1,
-                              style: ReadFlowTypography.tabularFigures(
-                                TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.accent,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 4),
                             SizedBox(
-                              height: 76,
+                              height: 96,
                               child: Align(
                                 alignment: Alignment.bottomCenter,
-                                child: Container(
-                                  width: 22,
-                                  height: barHeight,
-                                  decoration: BoxDecoration(
-                                    color: item.totalSeconds == 0
-                                        ? colors.hairline
-                                        : (isPeak
-                                              ? colors.accent
-                                              : colors.primary),
-                                    borderRadius: const BorderRadius.vertical(
-                                      top: Radius.circular(5),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    if (topLabel.isNotEmpty) ...<Widget>[
+                                      Text(
+                                        topLabel,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style:
+                                            ReadFlowTypography.tabularFigures(
+                                              TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: isPeak
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w600,
+                                                color: isPeak
+                                                    ? colors.accent
+                                                    : colors.inkSecondary,
+                                              ),
+                                            ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                    ],
+                                    Container(
+                                      width: 22,
+                                      height: barHeight,
+                                      decoration: BoxDecoration(
+                                        color: item.totalSeconds == 0
+                                            ? colors.hairline
+                                            : (isPeak
+                                                  ? colors.accent
+                                                  : colors.primary),
+                                        borderRadius:
+                                            const BorderRadius.vertical(
+                                              top: Radius.circular(5),
+                                            ),
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -769,15 +750,19 @@ class _ReadingFunnelCard extends StatelessWidget {
                                 Positioned.fill(
                                   child: ColoredBox(color: colors.hairline),
                                 ),
-                                FractionallySizedBox(
-                                  widthFactor: step.conversionRate.clamp(
-                                    0.0,
-                                    1.0,
-                                  ),
-                                  child: ColoredBox(
-                                    color: isLast
-                                        ? colors.accent
-                                        : colors.primary,
+                                Positioned.fill(
+                                  child: FractionallySizedBox(
+                                    alignment: Alignment.centerLeft,
+                                    widthFactor: step.conversionRate.clamp(
+                                      0.0,
+                                      1.0,
+                                    ),
+                                    heightFactor: 1.0,
+                                    child: ColoredBox(
+                                      color: isLast
+                                          ? colors.accent
+                                          : colors.primary,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -787,9 +772,11 @@ class _ReadingFunnelCard extends StatelessWidget {
                       ),
                       const SizedBox(width: 10),
                       SizedBox(
-                        width: 66,
+                        width: 82,
                         child: Text(
                           '$pct% (${step.count})',
+                          maxLines: 1,
+                          softWrap: false,
                           textAlign: TextAlign.right,
                           style: ReadFlowTypography.tabularFigures(
                             TextStyle(

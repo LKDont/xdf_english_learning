@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -144,8 +145,9 @@ class ArticleTitleHero extends StatelessWidget {
   }
 }
 
-/// 底层页面视差容器：当上层 `InteractiveArticleRoute` 推入或右滑拖拽时，
-/// 底层页面随 `secondaryAnimation` 做 `1.0 ↔ 0.96` 合成层微缩放视差。
+/// 底层页面视差容器：仅在 `InteractiveArticleRoute` 跟手右滑拖拽期间，
+/// 随手势进度对底层页面做 `0.96 ↔ 1.0` 合成层微缩放视差；
+/// 进入/返回搜索、生词详情等普通 `MaterialPageRoute` 页面时保持 `scale = 1.0`，避免突兀放大感。
 class SecondaryRouteParallax extends StatelessWidget {
   const SecondaryRouteParallax({super.key, required this.child});
 
@@ -153,15 +155,11 @@ class SecondaryRouteParallax extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final secondary = ModalRoute.of(context)?.secondaryAnimation;
-    if (secondary == null) {
-      return child;
-    }
-    return AnimatedBuilder(
-      animation: secondary,
+    return ValueListenableBuilder<double>(
+      valueListenable: InteractiveArticleRoute.interactiveParallaxListenable,
       child: child,
-      builder: (BuildContext context, Widget? builtChild) {
-        final t = secondary.value.clamp(0.0, 1.0);
+      builder: (BuildContext context, double rawT, Widget? builtChild) {
+        final t = rawT.clamp(0.0, 1.0);
         if (t <= 0.0001) {
           return builtChild!;
         }
@@ -198,11 +196,20 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
   final WidgetBuilder builder;
   final bool enableInteractiveDismiss;
 
+  static final ValueNotifier<double> _interactiveParallaxProgress =
+      ValueNotifier<double>(0.0);
+  static InteractiveArticleRoute<dynamic>? _activeParallaxRoute;
+
+  /// 仅在文章详情页处于手势右滑交互期发出 `0.0 ~ 1.0` 视差进度；其余普通路由始终为 `0.0`。
+  static ValueListenable<double> get interactiveParallaxListenable =>
+      _interactiveParallaxProgress;
+
   bool _isInteractiveVisual = false;
   bool _isPointerDragging = false;
   bool _isDismissing = false;
   bool _hasActiveNavigatorGesture = false;
   bool _dismissListenerAttached = false;
+  bool _parallaxListenerAttached = false;
   double _dismissStartValue = 1.0;
 
   @override
@@ -240,9 +247,42 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
     navigator?.didStopUserGesture();
   }
 
+  void _syncParallaxProgress() {
+    if (!identical(_activeParallaxRoute, this)) {
+      return;
+    }
+    final ctrl = controller;
+    if (ctrl == null || !_isInteractiveVisual) {
+      _interactiveParallaxProgress.value = 0.0;
+      return;
+    }
+    _interactiveParallaxProgress.value = ctrl.value.clamp(0.0, 1.0);
+  }
+
+  void _activateParallax() {
+    _activeParallaxRoute = this;
+    if (!_parallaxListenerAttached) {
+      controller?.addListener(_syncParallaxProgress);
+      _parallaxListenerAttached = true;
+    }
+    _syncParallaxProgress();
+  }
+
+  void _clearParallax() {
+    if (_parallaxListenerAttached) {
+      controller?.removeListener(_syncParallaxProgress);
+      _parallaxListenerAttached = false;
+    }
+    if (identical(_activeParallaxRoute, this)) {
+      _interactiveParallaxProgress.value = 0.0;
+      _activeParallaxRoute = null;
+    }
+  }
+
   void _handleDismissStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed) {
       _detachDismissListener();
+      _clearParallax();
       _stopNavigatorUserGesture();
     }
   }
@@ -266,6 +306,7 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
   @override
   void dispose() {
     _detachDismissListener();
+    _clearParallax();
     _isPointerDragging = false;
     _isDismissing = false;
     _stopNavigatorUserGesture();
@@ -296,6 +337,7 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
     }
     _isPointerDragging = true;
     _isInteractiveVisual = true;
+    _activateParallax();
     _startNavigatorUserGesture();
   }
 
@@ -342,6 +384,7 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
       }
       if (routeController.status == AnimationStatus.dismissed) {
         _detachDismissListener();
+        _clearParallax();
         _stopNavigatorUserGesture();
       }
       return;
@@ -368,6 +411,7 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
           if (routeController.value >= 0.95) {
             routeController.value = 1.0;
             _isInteractiveVisual = false;
+            _clearParallax();
           }
         }
       }),

@@ -7,6 +7,7 @@ import 'package:xdf_english_learning/app/theme.dart';
 import 'package:xdf_english_learning/core/animations/anim_constants.dart';
 import 'package:xdf_english_learning/core/animations/bounce_button.dart';
 import 'package:xdf_english_learning/core/animations/celebration_overlay.dart';
+import 'package:xdf_english_learning/core/animations/interactive_route.dart';
 import 'package:xdf_english_learning/core/animations/stagger_item.dart';
 import 'package:xdf_english_learning/core/db/app_database.dart';
 import 'package:xdf_english_learning/core/db/database_providers.dart';
@@ -153,7 +154,30 @@ void main() {
 
         expect(find.byType(ArticleReaderPage), findsNothing);
         expect(navigatorState.userGestureInProgress, isFalse);
+        expect(
+          InteractiveArticleRoute.interactiveParallaxListenable.value,
+          0.0,
+        );
         expect(find.text('发现阅读'), findsOneWidget);
+
+        // 5. 进入普通 MaterialPageRoute 页面（如搜索页）并返回时，不触发底层 SecondaryRouteParallax 缩放
+        await tester.tap(find.byKey(const Key('open_search_button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(
+          InteractiveArticleRoute.interactiveParallaxListenable.value,
+          0.0,
+        );
+        await tester.pumpAndSettle();
+        Navigator.of(
+          tester.element(find.byKey(const Key('article_search_input'))),
+        ).pop();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(
+          InteractiveArticleRoute.interactiveParallaxListenable.value,
+          0.0,
+        );
+        await tester.pumpAndSettle();
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 500));

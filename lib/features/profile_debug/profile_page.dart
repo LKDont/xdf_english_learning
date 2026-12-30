@@ -388,7 +388,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                     key: const Key('profile_storage_sync_row'),
                     title: '本地离线存储与同步',
                     subtitle:
-                        'SQLite 已缓存 ${overview.cachedArticlesCount} 篇 · ${overview.pendingSyncCount} 条待同步',
+                        '已缓存 ${overview.cachedArticlesCount} 篇文章 · ${overview.pendingSyncCount} 条待同步',
                     trailing: OutlinedButton(
                       key: const Key('profile_sync_now_button'),
                       onPressed: _isSyncing

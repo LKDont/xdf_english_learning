@@ -74,7 +74,7 @@ class _AnalyticsDebugPageState extends ConsumerState<AnalyticsDebugPage> {
       }
       final String msg;
       if (receipt.skippedOffline) {
-        msg = '当前处于离线模式，待上报事件已安全暂存于本地 SQLite';
+        msg = '当前处于离线模式，待上报事件已安全暂存于本地';
       } else if (!receipt.succeeded) {
         msg = '批量上报失败：${receipt.errorMessage ?? '网络异常'}（已进入指数退避重试）';
       } else if (receipt.batchSize == 0) {

@@ -184,8 +184,10 @@ class SecondaryRouteParallax extends StatelessWidget {
 
 /// 文章详情页自定义交互路由：
 /// 1. `opaque => false` 保留底层列表可见；
-/// 2. 水平向右主导拖拽直接驱动 `PageRoute.controller.value`（`1.0 → 0.0`），不干扰垂直滚动；
-/// 3. 超过进度阈值（30%）或速度阈值（800px/s）无缝接力 `Hero` 返回；未达阈值由物理弹簧回弹取消。
+/// 2. 常规点击返回时由 `HeroController` 执行完整的封面/标题共享元素飞行；
+/// 3. 水平向右主导拖拽直接驱动 `PageRoute.controller.value`（`1.0 → 0.0`），不干扰垂直滚动；
+///    超过进度阈值（30%）或速度阈值（800px/s）时保持 `userGestureInProgress` 完成顺滑离场，
+///    避免 `Hero` 在拖拽半程介入导致底层列表封面闪烁或瞬移跳动；未达阈值由物理弹簧回弹取消。
 class InteractiveArticleRoute<T> extends PageRoute<T> {
   InteractiveArticleRoute({
     required this.builder,
@@ -197,7 +199,11 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
   final bool enableInteractiveDismiss;
 
   bool _isInteractiveVisual = false;
-  bool _isGestureActive = false;
+  bool _isPointerDragging = false;
+  bool _isDismissing = false;
+  bool _hasActiveNavigatorGesture = false;
+  bool _dismissListenerAttached = false;
+  double _dismissStartValue = 1.0;
 
   @override
   bool get opaque => false;
@@ -218,17 +224,56 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
   Duration get reverseTransitionDuration =>
       AnimConstants.routeReverseTransitionDuration;
 
+  void _startNavigatorUserGesture() {
+    if (_hasActiveNavigatorGesture) {
+      return;
+    }
+    _hasActiveNavigatorGesture = true;
+    navigator?.didStartUserGesture();
+  }
+
+  void _stopNavigatorUserGesture() {
+    if (!_hasActiveNavigatorGesture) {
+      return;
+    }
+    _hasActiveNavigatorGesture = false;
+    navigator?.didStopUserGesture();
+  }
+
+  void _handleDismissStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed) {
+      _detachDismissListener();
+      _stopNavigatorUserGesture();
+    }
+  }
+
+  void _attachDismissListener() {
+    if (_dismissListenerAttached) {
+      return;
+    }
+    controller?.addStatusListener(_handleDismissStatus);
+    _dismissListenerAttached = true;
+  }
+
+  void _detachDismissListener() {
+    if (!_dismissListenerAttached) {
+      return;
+    }
+    controller?.removeStatusListener(_handleDismissStatus);
+    _dismissListenerAttached = false;
+  }
+
   @override
   void dispose() {
-    if (_isGestureActive) {
-      _isGestureActive = false;
-      navigator?.didStopUserGesture();
-    }
+    _detachDismissListener();
+    _isPointerDragging = false;
+    _isDismissing = false;
+    _stopNavigatorUserGesture();
     super.dispose();
   }
 
   bool get _canStartInteractiveDrag {
-    if (isFirst || !isCurrent) {
+    if (isFirst || !isCurrent || _isDismissing) {
       return false;
     }
     if (willHandlePopInternally ||
@@ -239,24 +284,24 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
     if (ctrl == null) {
       return false;
     }
-    if (ctrl.isAnimating && !_isGestureActive) {
+    if (ctrl.isAnimating && !_isPointerDragging) {
       return false;
     }
     return true;
   }
 
   void _startUserDrag() {
-    if (_isGestureActive || !isCurrent || isFirst) {
+    if (_isPointerDragging || _isDismissing || !isCurrent || isFirst) {
       return;
     }
-    _isGestureActive = true;
+    _isPointerDragging = true;
     _isInteractiveVisual = true;
-    navigator?.didStartUserGesture();
+    _startNavigatorUserGesture();
   }
 
   void _updateUserDrag(double deltaDx, double screenWidth) {
     final routeController = controller;
-    if (!_isGestureActive || routeController == null || screenWidth <= 0) {
+    if (!_isPointerDragging || routeController == null || screenWidth <= 0) {
       return;
     }
     final nextValue = (routeController.value - deltaDx / screenWidth).clamp(
@@ -267,14 +312,16 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
   }
 
   void _endUserDrag(double velocityPxPerSec, double screenWidth) {
-    if (!_isGestureActive) {
+    if (!_isPointerDragging) {
       return;
     }
+    _isPointerDragging = false;
+
     final routeController = controller;
     final currentNavigator = navigator;
     if (routeController == null || currentNavigator == null) {
-      _isGestureActive = false;
       _isInteractiveVisual = false;
+      _stopNavigatorUserGesture();
       return;
     }
 
@@ -284,11 +331,18 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
         velocityPxPerSec > AnimConstants.dragDismissVelocityThreshold;
 
     if (shouldDismiss) {
-      // 先结束用户手势标记，再调用 pop，使 HeroController 按当前拖拽位置无缝起飞回卡片。
-      _isGestureActive = false;
-      currentNavigator.didStopUserGesture();
+      // 遵循 Flutter Cupertino 交互返回规范：保持 `userGestureInProgress == true` 执行 pop，
+      // 防止 HeroController 在拖拽半程起飞（会导致底层列表封面隐身闪烁与位置跳变）。
+      // 详情页从当前松手位置连续向右滑出淡出，待离场动画完成后再结束手势标记。
+      _isDismissing = true;
+      _dismissStartValue = routeController.value.clamp(0.0, 1.0);
+      _attachDismissListener();
       if (isCurrent) {
         currentNavigator.pop();
+      }
+      if (routeController.status == AnimationStatus.dismissed) {
+        _detachDismissListener();
+        _stopNavigatorUserGesture();
       }
       return;
     }
@@ -306,10 +360,10 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
 
     unawaited(
       routeController.animateWith(simulation).whenComplete(() {
-        if (_isGestureActive) {
-          _isGestureActive = false;
-          navigator?.didStopUserGesture();
+        if (_isDismissing || _isPointerDragging) {
+          return;
         }
+        _stopNavigatorUserGesture();
         if (isActive && !routeController.isDismissed) {
           if (routeController.value >= 0.95) {
             routeController.value = 1.0;
@@ -359,13 +413,47 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
         final double scrimOpacity;
         final double pageOpacity;
 
-        if (_isInteractiveVisual) {
+        if (_isInteractiveVisual && _isDismissing) {
+          // 从松手瞬间的精确位置/缩放/圆角/遮罩连续滑出屏幕右侧，零跳变、零闪屏。
+          final startP = (1.0 - _dismissStartValue).clamp(0.0, 1.0);
+          final startTranslateX =
+              startP * screenWidth * AnimConstants.dragMaxTranslateFactor;
+          final startScale = lerpDouble(
+            1.0,
+            AnimConstants.dragMinScale,
+            startP,
+          )!;
+          final startRadius = lerpDouble(
+            0.0,
+            AnimConstants.dragMaxRadius,
+            startP,
+          )!;
+          final startScrim = lerpDouble(
+            AnimConstants.dragMaxScrimOpacity,
+            0.0,
+            startP,
+          )!;
+          final dismissProgress = _dismissStartValue <= 0.0001
+              ? 1.0
+              : (1.0 - (rawValue / _dismissStartValue)).clamp(0.0, 1.0);
+          final eased = Curves.easeOutCubic.transform(dismissProgress);
+
+          translateX = lerpDouble(startTranslateX, screenWidth, eased)!;
+          scale = lerpDouble(startScale, AnimConstants.dragMinScale, eased)!;
+          radius = lerpDouble(startRadius, AnimConstants.dragMaxRadius, eased)!;
+          scrimOpacity = lerpDouble(startScrim, 0.0, dismissProgress)!;
+          pageOpacity = lerpDouble(
+            1.0,
+            0.0,
+            Curves.easeIn.transform(dismissProgress),
+          )!;
+        } else if (_isInteractiveVisual) {
           final p = (1.0 - rawValue).clamp(0.0, 1.0);
           translateX = p * screenWidth * AnimConstants.dragMaxTranslateFactor;
           scale = lerpDouble(1.0, AnimConstants.dragMinScale, p)!;
           radius = lerpDouble(0.0, AnimConstants.dragMaxRadius, p)!;
           scrimOpacity = lerpDouble(AnimConstants.dragMaxScrimOpacity, 0.0, p)!;
-          pageOpacity = _isGestureActive ? 1.0 : rawValue;
+          pageOpacity = 1.0;
         } else {
           // 标准进出路由转场（320ms / 280ms，Cubic(0.22, 1.0, 0.36, 1.0)）
           final curved = AnimConstants.routeTransitionCurve.transform(rawValue);

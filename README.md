@@ -347,7 +347,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending
 | # | 动效项 | 所属页面 | 实现方案 | 关键参数与选型理由 |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | **封面 & 标题共享元素转场** | 列表卡片 → 阅读详情 | `ArticleCoverHero`（`hero-cover-{id}`，`ClipRRect` 圆角 `16px ↔ 0px` 插值）+ `ArticleTitleHero`（`hero-title-{id}`，`Material(transparency)` + `TextStyleTween` `17px ↔ 24px`） | 正向 `320ms` / 反向 `280ms`，曲线 `Cubic(0.22, 1.0, 0.36, 1.0)`；彻底消除圆角跳变与飞行期黄色双下划线闪烁 |
-| **2** | **手势跟手右滑返回 + 弹簧回弹取消** | 阅读详情 → 底层列表 | `InteractiveArticleRoute`（`opaque: false`）水平右滑直接驱动 `PageRoute.controller.value`（`1.0 → 0.0`）+ `SecondaryRouteParallax` | 位移 `0.65 * screenWidth`、缩放 `1.0 → 0.88`、圆角 `0 → 24px`、遮罩 `0.42 → 0.0`、底层视差 `0.96 → 1.0`；释放阈值 `p > 0.30 \|\| vx > 800px/s` 接力 `Hero` 退出；未达阈值以 `SpringSimulation(mass: 1, stiffness: 320, damping: 28)` 无过冲回弹；不干扰正文垂直滚动 |
+| **2** | **手势跟手右滑返回 + 弹簧回弹取消** | 阅读详情 → 底层列表 | `InteractiveArticleRoute`（`opaque: false`）水平右滑直接驱动 `PageRoute.controller.value`（`1.0 → 0.0`）+ `SecondaryRouteParallax` | 位移 `0.65 * screenWidth`、缩放 `1.0 → 0.88`、圆角 `0 → 24px`、遮罩 `0.42 → 0.0`、底层视差 `0.96 → 1.0`；释放阈值 `p > 0.30 \|\| vx > 800px/s` 保持 `userGestureInProgress` 从当前松手位连续滑出淡出（遵循 Cupertino 规范避免半程 Hero 抢占导致列表封面闪烁跳动）；未达阈值以 `SpringSimulation(mass: 1, stiffness: 320, damping: 28)` 无过冲回弹；不干扰正文垂直滚动 |
 | **3** | **列表 Stagger 渐入** | 首页文章列表 | `StaggerItem`（`Opacity` + `Transform.translate`）+ `batchId` 与已播集合防复用闪屏 | 步进延迟 `45ms`、单卡时长 `280ms`、`translateY: +18px → 0`，每批次仅首屏前 `6` 项播放，翻页及滚动复用静态渲染零闪屏 |
 | **4** | **正文首屏协同入场** | 文章详情页 | 绑定 `ModalRoute.of(context)?.animation`（`AnimatedBuilder.child` 复用正文子树） | `Interval(0.35, 1.0, curve: Curves.easeOutCubic)`，前 35% 留给封面/标题飞行，后 65% 正文从 `+20px` 上移淡入 |
 | **5** | **进度环与吸顶进度条** | 首页卡片 & 阅读页顶栏 | `ReadingProgressRing`（`CustomPainter` + `TweenAnimationBuilder`）+ 阅读页 `ValueNotifier` 驱动 `2.5px` `Transform.scale(scaleX)` | 进度插值 `240ms easeOutCubic`；未完读暖琥珀橘 `#E8833A`，完读切换松石绿 `#2E9E76` + 勾选，绝不触发正文 `setState` |
@@ -569,7 +569,7 @@ ORDER BY d.ord ASC;
   5. 「我的」与「埋点调试与分析」页面（队列状态、上报回执与 3 项真实 SQL 可视化图表）。
 - **15~30s 动效录屏分镜建议**：
   - `0~5s`：首页切换分类 Tab（指示器丝滑滑动 + 列表 Stagger 渐入）→ 点击卡片进入阅读页（封面圆角插值 + 标题共享元素飞行 + 正文协同入场）；
-  - `5~12s`：阅读页向右拖动 `<30%` 后松手演示**物理弹簧取消回弹**，再向右拖动 `>30%` 松手演示**无缝接力 Hero 飞回原卡片**；
+  - `5~12s`：阅读页向右拖动 `<30%` 后松手演示**物理弹簧取消回弹**，再向右拖动 `>30%` 松手演示**连续滑出淡出返回列表**（以及常规返回键的共享元素飞回）；
   - `12~20s`：再次进入文章，长按单词弹出取词底卡点击收藏（340ms 弹跳 + 暖琥珀橘粒子波纹），切生词本点击「跳回原文」演示精准滚动与 1.5s 脉冲高亮；
   - `20~28s`：滑至文末点击「阅读完成」演示 1200ms 三段式自绘圆环一笔画勾与 28 颗礼花抛洒庆祝。
 

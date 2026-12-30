@@ -485,7 +485,7 @@ void main() {
             scrollable: listScroll,
           );
           await tester.pump();
-          expect(find.text('已加载全部 16 篇文章（共 3 页）'), findsOneWidget);
+          expect(find.text('没有更多文章了'), findsOneWidget);
         },
       );
     },

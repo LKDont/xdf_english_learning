@@ -440,12 +440,10 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 16),
       child: Text(
-        '已加载全部 ${state.items.length} 篇文章（共 ${state.totalPages} 页）',
+        '没有更多文章了',
         key: const Key('article_pagination_summary'),
         textAlign: TextAlign.center,
-        style: ReadFlowTypography.tabularFigures(
-          TextStyle(fontSize: 12.5, color: colors.inkSecondary),
-        ),
+        style: TextStyle(fontSize: 12.5, color: colors.inkSecondary),
       ),
     );
   }

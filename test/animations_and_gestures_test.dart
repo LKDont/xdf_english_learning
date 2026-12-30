@@ -129,7 +129,10 @@ void main() {
         expect(scrollable.controller!.offset, greaterThan(beforeOffset));
         expect(find.byType(ArticleReaderPage), findsOneWidget);
 
-        // 4. 向右拖动约 48% 屏宽（> 30% 阈值）并松手 → 成功 pop 返回列表页
+        // 4. 向右拖动约 48% 屏宽（> 30% 阈值）并松手 → 保持 userGestureInProgress 平滑滑出离场（不触发半程 Hero 跳变）
+        final navigatorState = tester.state<NavigatorState>(
+          find.byType(Navigator),
+        );
         final dismissDistance = size.width * 0.52;
         final dismissGesture = await tester.startGesture(
           Offset(40, size.height * 0.5),
@@ -138,12 +141,18 @@ void main() {
           await dismissGesture.moveBy(Offset(dismissDistance / 6, 0));
           await tester.pump(const Duration(milliseconds: 16));
         }
+        expect(navigatorState.userGestureInProgress, isTrue);
         await dismissGesture.up();
+        // 松手后离场动画期间保持手势态（防止 HeroController 抢占隐藏底层列表封面）
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(navigatorState.userGestureInProgress, isTrue);
+
         for (var i = 0; i < 15; i++) {
           await tester.pump(const Duration(milliseconds: 40));
         }
 
         expect(find.byType(ArticleReaderPage), findsNothing);
+        expect(navigatorState.userGestureInProgress, isFalse);
         expect(find.text('发现阅读'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());

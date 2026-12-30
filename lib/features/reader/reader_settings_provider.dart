@@ -16,15 +16,23 @@ abstract final class ReaderSettingsKeys {
 /// 全局阅读排版偏好控制器（字号/行距/主题实时生效并持久化至 SharedPreferences）。
 class ReaderSettingsController extends Notifier<ReaderSettings> {
   bool _disposed = false;
+  Future<void>? _loadFuture;
 
   @override
   ReaderSettings build() {
     _disposed = false;
+    _loadFuture = null;
     ref.onDispose(() {
       _disposed = true;
     });
-    unawaited(Future<void>.microtask(loadFromPrefs));
+    _loadFuture = Future<void>.microtask(loadFromPrefs);
+    unawaited(_loadFuture);
     return const ReaderSettings();
+  }
+
+  /// 确保已从本地偏好完成初始排版参数加载（避免阅读页首次恢复滚动位置前字号/行距尚未就绪）。
+  Future<void> ensureLoaded() {
+    return _loadFuture ??= loadFromPrefs();
   }
 
   Future<SharedPreferences?> _tryGetPrefs() async {

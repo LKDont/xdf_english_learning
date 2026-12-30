@@ -450,5 +450,146 @@ void main() {
         await db.close();
       },
     );
+
+    testWidgets(
+      'restores exact scroll offset and percentage (e.g. 46%) on immediate exit and re-entry',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(412, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        await tester.runAsync(() => SeedLoader.ensureSeeded(db));
+
+        final demoUser = await tester.runAsync(
+          () =>
+              (db.select(db.users)
+                    ..where((u) => u.email.equals(SeedLoader.demoUserEmail)))
+                  .getSingle(),
+        );
+        final tokenService = MockTokenService();
+        final session = AuthSession(
+          user: demoUser!,
+          token: tokenService.issueToken(
+            userId: demoUser.id,
+            email: demoUser.email,
+          ),
+        );
+
+        final overrides = [
+          appDatabaseProvider.overrideWithValue(db),
+          authControllerProvider.overrideWith(
+            () => _StubAuthenticatedController(session),
+          ),
+          remoteDataSourceProvider.overrideWith(
+            (Ref ref) => MockRemoteDataSource(
+              tokenService: tokenService,
+              isOffline: () => ref.read(connectivityProvider),
+              latency: Duration.zero,
+            ),
+          ),
+        ];
+
+        Widget buildHarness() {
+          return ProviderScope(
+            overrides: overrides,
+            child: MaterialApp(
+              theme: buildReadFlowTheme(ReadFlowThemeMode.light),
+              home: Builder(
+                builder: (BuildContext context) {
+                  return Scaffold(
+                    body: Center(
+                      child: FilledButton(
+                        key: const Key('open_reader_btn'),
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  const ArticleReaderPage(articleId: 'art-01'),
+                            ),
+                          );
+                        },
+                        child: const Text('Open'),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildHarness());
+        await tester.pumpAndSettle();
+
+        // 1. 进入阅读页并滚动至精确 46% 位置
+        await tester.tap(find.byKey(const Key('open_reader_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollView1 = tester.widget<CustomScrollView>(
+          find.byKey(const Key('reader_scroll_view')),
+        );
+        final controller1 = scrollView1.controller!;
+        final maxExtent1 = controller1.position.maxScrollExtent;
+        expect(maxExtent1, greaterThan(200));
+
+        final targetOffset = maxExtent1 * 0.46;
+        controller1.jumpTo(targetOffset);
+        await tester.pump();
+
+        // 不等待 300ms 防抖，直接点击返回按钮退出
+        await tester.tap(find.byKey(const Key('reader_back_button')));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
+
+        // 验证数据库立即精确落库 46% 与像素偏移
+        final saved = await tester.runAsync(
+          () =>
+              (db.select(db.readingProgress)..where(
+                    (tbl) =>
+                        tbl.userId.equals(demoUser.id) &
+                        tbl.articleId.equals('art-01'),
+                  ))
+                  .getSingle(),
+        );
+        expect(saved!.progressRatio, closeTo(0.46, 0.005));
+        expect(saved.scrollOffset, closeTo(targetOffset, 1.0));
+
+        // 2. 立即重进同一文章，验证精确恢复到 46% 而非退回到段首（如 41%）
+        await tester.tap(find.byKey(const Key('open_reader_btn')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollView2 = tester.widget<CustomScrollView>(
+          find.byKey(const Key('reader_scroll_view')),
+        );
+        final controller2 = scrollView2.controller!;
+        final restoredOffset = controller2.offset;
+        final restoredRatio =
+            restoredOffset / controller2.position.maxScrollExtent;
+
+        expect(restoredOffset, closeTo(targetOffset, 1.0));
+        expect(restoredRatio, closeTo(0.46, 0.005));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.runAsync(db.close);
+      },
+    );
   });
 }

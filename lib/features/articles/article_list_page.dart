@@ -12,6 +12,7 @@ import '../../core/animations/anim_constants.dart';
 import '../../core/animations/shimmer_box.dart';
 import '../../core/animations/stagger_item.dart';
 import '../../core/mock/connectivity_service.dart';
+import '../reader/reader_repository.dart';
 import 'article_models.dart';
 import 'article_providers.dart';
 import 'article_search_page.dart';
@@ -130,6 +131,10 @@ class _ArticleListPageState extends ConsumerState<ArticleListPage> {
       initialArticle: item.article,
       orderedArticleIds: orderedIds,
     );
+    if (!mounted) {
+      return;
+    }
+    await ref.read(readerRepositoryProvider).awaitPendingSaves();
     if (!mounted) {
       return;
     }

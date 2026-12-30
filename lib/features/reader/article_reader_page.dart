@@ -106,6 +106,7 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
 
   bool _isResumed = true;
   bool _hasRestoredPosition = false;
+  bool _isRestoringPosition = false;
   bool _isCompleted = false;
   double _currentProgressRatio = 0.0;
   double _currentScrollOffset = 0.0;
@@ -134,13 +135,13 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
         _isResumed = false;
         _readingTimer.onForegroundChanged(false);
         _settleReadingDuration();
-        unawaited(_flushProgress());
+        _captureAndFlushProgress(force: true);
       },
       onPause: () {
         _isResumed = false;
         _readingTimer.onForegroundChanged(false);
         _settleReadingDuration();
-        unawaited(_flushProgress());
+        _captureAndFlushProgress(force: true);
       },
     );
     _startHeartbeat();
@@ -153,16 +154,47 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     _heartbeatTimer?.cancel();
     _readingTimer.onPageActiveChanged(false);
     _settleReadingDuration();
+    if (_hasDirtyProgress) {
+      _captureScrollSnapshot();
+      unawaited(_flushProgress());
+    }
     _pulseController.dispose();
     _lifecycleListener.dispose();
     _scrollController
       ..removeListener(_handleScroll)
       ..dispose();
-    if (_hasDirtyProgress) {
-      unawaited(_flushProgress());
-    }
     _headerState.dispose();
     super.dispose();
+  }
+
+  /// 同步采样当前滚动位置、精确比例与锚点段落（避免退出时 300ms 防抖尚未触发导致落库滞后）。
+  void _captureScrollSnapshot() {
+    if (!(_payload?.isReady ?? false) ||
+        !_scrollController.hasClients ||
+        _isRestoringPosition) {
+      return;
+    }
+    final position = _scrollController.position;
+    final pixels = position.pixels < 0 ? 0.0 : position.pixels;
+    final maxExtent = position.maxScrollExtent;
+    _currentScrollOffset = pixels;
+    if (maxExtent > 0) {
+      final rawRatio = (pixels / maxExtent).clamp(0.0, 0.99);
+      _currentProgressRatio = _isCompleted ? 1.0 : rawRatio;
+    }
+    _currentAnchorParagraphIdx = _detectAnchorParagraphIndex();
+  }
+
+  void _captureAndFlushProgress({bool force = false}) {
+    _scrollDebounceTimer?.cancel();
+    if (!(_payload?.isReady ?? false)) {
+      return;
+    }
+    if (!force && !_hasDirtyProgress) {
+      return;
+    }
+    _captureScrollSnapshot();
+    unawaited(_flushProgress());
   }
 
   void _settleReadingDuration() {
@@ -203,6 +235,10 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   }
 
   Future<void> _loadArticle() async {
+    await ref.read(readerSettingsProvider.notifier).ensureLoaded();
+    if (!mounted) {
+      return;
+    }
     final token = ref.read(authControllerProvider).session?.token;
     final isOffline = ref.read(connectivityProvider);
     final payload = await _readerRepo.loadArticleForReading(
@@ -288,17 +324,16 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
   }
 
   Future<void> _restoreReadingPosition() async {
-    if (!_scrollController.hasClients) {
+    if (!mounted || !_scrollController.hasClients) {
       return;
     }
-    final targetParagraph =
-        widget.initialParagraphIdx ??
-        (_currentAnchorParagraphIdx > 0 ? _currentAnchorParagraphIdx : null);
 
-    if (targetParagraph != null &&
-        targetParagraph >= 0 &&
-        targetParagraph < _paragraphKeys.length) {
-      final targetContext = _paragraphKeys[targetParagraph].currentContext;
+    // 1. 来自生词本「跳回原文」的显式段落定位：精确定位到目标段落并触发脉冲高亮。
+    final jumpParagraph = widget.initialParagraphIdx;
+    if (jumpParagraph != null &&
+        jumpParagraph >= 0 &&
+        jumpParagraph < _paragraphKeys.length) {
+      final targetContext = _paragraphKeys[jumpParagraph].currentContext;
       if (targetContext != null) {
         await Scrollable.ensureVisible(
           targetContext,
@@ -306,15 +341,79 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
           duration: const Duration(milliseconds: 260),
           curve: Curves.easeOutCubic,
         );
-        _triggerJumpPulseIfNeeded(targetParagraph);
+        _triggerJumpPulseIfNeeded(jumpParagraph);
         return;
       }
     }
 
-    if (_currentScrollOffset > 0) {
-      final maxExtent = _scrollController.position.maxScrollExtent;
-      final clampedOffset = _currentScrollOffset.clamp(0.0, maxExtent);
-      _scrollController.jumpTo(clampedOffset);
+    // 2. 常规退出重进：优先按精确像素偏移（排版未变）或精确阅读比例（字号/行距变更后）恢复，
+    //    避免按段落顶对齐跳回导致段内进度回退（例如 46% 退回 41%）。
+    final maxExtent = _scrollController.position.maxScrollExtent;
+    double? targetOffset;
+    if (maxExtent > 0) {
+      if (_isCompleted && _currentScrollOffset > 0) {
+        targetOffset = _currentScrollOffset.clamp(0.0, maxExtent);
+      } else if (_currentScrollOffset > 0) {
+        final ratioFromOffset = (_currentScrollOffset / maxExtent).clamp(
+          0.0,
+          0.99,
+        );
+        final layoutConsistent =
+            _currentProgressRatio <= 0.0 ||
+            (ratioFromOffset - _currentProgressRatio).abs() <= 0.015;
+        targetOffset = layoutConsistent
+            ? _currentScrollOffset.clamp(0.0, maxExtent)
+            : (_currentProgressRatio * maxExtent).clamp(0.0, maxExtent);
+      } else if (_currentProgressRatio > 0 && !_isCompleted) {
+        targetOffset = (_currentProgressRatio * maxExtent).clamp(
+          0.0,
+          maxExtent,
+        );
+      }
+    }
+
+    if (targetOffset != null && targetOffset > 0) {
+      _isRestoringPosition = true;
+      try {
+        _scrollController.jumpTo(targetOffset);
+        _currentScrollOffset = _scrollController.position.pixels;
+        _headerState.value = _ReaderHeaderState(
+          headerOpacity: _computeHeaderOpacity(_currentScrollOffset),
+          progressRatio: _currentProgressRatio,
+          isCompleted: _isCompleted,
+        );
+      } finally {
+        _isRestoringPosition = false;
+      }
+      _triggerJumpPulseIfNeeded(widget.initialParagraphIdx);
+      return;
+    }
+
+    // 3. 仅有段落锚点（无像素/比例记录）时的兜底恢复。
+    if (_currentAnchorParagraphIdx > 0 &&
+        _currentAnchorParagraphIdx < _paragraphKeys.length) {
+      final targetContext =
+          _paragraphKeys[_currentAnchorParagraphIdx].currentContext;
+      if (targetContext != null) {
+        _isRestoringPosition = true;
+        try {
+          await Scrollable.ensureVisible(
+            targetContext,
+            alignment: 0.16,
+            duration: Duration.zero,
+          );
+          if (mounted && _scrollController.hasClients) {
+            _currentScrollOffset = _scrollController.position.pixels;
+            _headerState.value = _ReaderHeaderState(
+              headerOpacity: _computeHeaderOpacity(_currentScrollOffset),
+              progressRatio: _currentProgressRatio,
+              isCompleted: _isCompleted,
+            );
+          }
+        } finally {
+          _isRestoringPosition = false;
+        }
+      }
     }
     _triggerJumpPulseIfNeeded(widget.initialParagraphIdx);
   }
@@ -443,6 +542,14 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     }
   }
 
+  double _computeHeaderOpacity(double pixels) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final coverHeight = screenWidth * 9 / 16;
+    final fadeStart = coverHeight * 0.65;
+    final fadeEnd = coverHeight + 48;
+    return ((pixels - fadeStart) / (fadeEnd - fadeStart)).clamp(0.0, 1.0);
+  }
+
   void _handleScroll() {
     if (!_scrollController.hasClients) {
       return;
@@ -450,15 +557,16 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     final position = _scrollController.position;
     final pixels = position.pixels;
     final maxExtent = position.maxScrollExtent;
+    final headerOpacity = _computeHeaderOpacity(pixels);
 
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final coverHeight = screenWidth * 9 / 16;
-    final fadeStart = coverHeight * 0.65;
-    final fadeEnd = coverHeight + 48;
-    final headerOpacity = ((pixels - fadeStart) / (fadeEnd - fadeStart)).clamp(
-      0.0,
-      1.0,
-    );
+    if (_isRestoringPosition) {
+      _headerState.value = _ReaderHeaderState(
+        headerOpacity: headerOpacity,
+        progressRatio: _currentProgressRatio,
+        isCompleted: _isCompleted,
+      );
+      return;
+    }
 
     final rawRatio = maxExtent <= 0 ? 0.0 : (pixels / maxExtent);
     // 严格遵守 99% 完读边界：未点击「阅读完成」前上限锁定在 0.99
@@ -695,25 +803,32 @@ class _ArticleReaderPageState extends ConsumerState<ArticleReaderPage>
     final colors = ReadFlowColors.forMode(settings.themeMode);
     final article = _payload?.article ?? widget.initialArticle;
 
-    return Theme(
-      data: readerTheme,
-      child: Scaffold(
-        backgroundColor: colors.canvas,
-        body: Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) => _readingTimer.recordInteraction(),
-          onPointerMove: (_) => _readingTimer.recordInteraction(),
-          child: Stack(
-            children: <Widget>[
-              _buildScrollableContent(
-                context,
-                colors,
-                settings,
-                article,
-                collectedWords,
-              ),
-              _buildOverlayHeader(context, colors, article),
-            ],
+    return PopScope(
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) {
+          _captureAndFlushProgress();
+        }
+      },
+      child: Theme(
+        data: readerTheme,
+        child: Scaffold(
+          backgroundColor: colors.canvas,
+          body: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _readingTimer.recordInteraction(),
+            onPointerMove: (_) => _readingTimer.recordInteraction(),
+            child: Stack(
+              children: <Widget>[
+                _buildScrollableContent(
+                  context,
+                  colors,
+                  settings,
+                  article,
+                  collectedWords,
+                ),
+                _buildOverlayHeader(context, colors, article),
+              ],
+            ),
           ),
         ),
       ),

@@ -26,6 +26,30 @@ class ReaderRepository {
   final RemoteDataSource remote;
   final Uuid _uuid;
   final DateTime Function() _clock;
+  final Map<String, Future<void>> _pendingSaves = <String, Future<void>>{};
+
+  /// 等待所有在途阅读进度落库完成，防止刚退出阅读页后列表刷新或立即重进读到旧进度。
+  Future<void> awaitPendingSaves({String? userId, String? articleId}) async {
+    if (userId != null && articleId != null) {
+      final key = '$userId:$articleId';
+      while (_pendingSaves.containsKey(key)) {
+        try {
+          await _pendingSaves[key];
+        } on Object {
+          break;
+        }
+      }
+      return;
+    }
+    while (_pendingSaves.isNotEmpty) {
+      final snapshot = _pendingSaves.values.toList(growable: false);
+      try {
+        await Future.wait<void>(snapshot);
+      } on Object {
+        break;
+      }
+    }
+  }
 
   /// 加载文章详情：缓存命中优先、在线按需拉取/版本更新、离线未缓存优雅降级。
   Future<ReaderArticlePayload> loadArticleForReading({
@@ -35,6 +59,9 @@ class ReaderRepository {
     required bool isOffline,
     List<String>? orderedArticleIds,
   }) async {
+    if (userId.isNotEmpty) {
+      await awaitPendingSaves(userId: userId, articleId: articleId);
+    }
     final localArticle = await (db.select(
       db.articles,
     )..where((tbl) => tbl.id.equals(articleId))).getSingleOrNull();
@@ -140,7 +167,45 @@ class ReaderRepository {
   }
 
   /// 增量保存阅读进度：未点击「阅读完成」前严格锁定上限 `0.99`，已完读文章不回退完读状态。
+  /// 同 `(userId, articleId)` 串行排队落库，避免退出与快速重进之间的读写竞态。
   Future<ReadingProgressRecord> saveProgress({
+    required String userId,
+    required String articleId,
+    required double progressRatio,
+    required double scrollOffset,
+    required int anchorParagraphIdx,
+    required int totalReadSeconds,
+  }) {
+    final key = '$userId:$articleId';
+    final previous = _pendingSaves[key];
+    final future = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } on Object {
+          // 忽略前序异常，继续落库最新进度
+        }
+      }
+      return _saveProgressInternal(
+        userId: userId,
+        articleId: articleId,
+        progressRatio: progressRatio,
+        scrollOffset: scrollOffset,
+        anchorParagraphIdx: anchorParagraphIdx,
+        totalReadSeconds: totalReadSeconds,
+      );
+    }();
+    final tracked = future.then<void>((_) {});
+    _pendingSaves[key] = tracked;
+    tracked.whenComplete(() {
+      if (identical(_pendingSaves[key], tracked)) {
+        _pendingSaves.remove(key);
+      }
+    });
+    return future;
+  }
+
+  Future<ReadingProgressRecord> _saveProgressInternal({
     required String userId,
     required String articleId,
     required double progressRatio,

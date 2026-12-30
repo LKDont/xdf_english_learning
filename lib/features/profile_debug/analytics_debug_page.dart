@@ -588,7 +588,7 @@ class _DailyReadingBarCard extends StatelessWidget {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    '近 7 日阅读时长分布 · SQL',
+                    '近 7 日阅读时长分布',
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
@@ -611,89 +611,89 @@ class _DailyReadingBarCard extends StatelessWidget {
                 child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
               )
             else
-              SizedBox(
-                height: 132,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: stats
-                      .map((DailyReadStat item) {
-                        final isPeak =
-                            maxSeconds > 0 && item.totalSeconds == maxSeconds;
-                        final barHeight =
-                            maxSeconds > 0 && item.totalSeconds > 0
-                            ? math.max(
-                                12.0,
-                                (item.totalSeconds / maxSeconds) * 76,
-                              )
-                            : 6.0;
-                        final weekdayIdx = (item.date.weekday - 1).clamp(0, 6);
-                        final topLabel = item.totalSeconds == 0
-                            ? ''
-                            : (item.totalMinutes > 0
-                                  ? '${item.totalMinutes}m'
-                                  : '<1m');
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: stats
+                    .map((DailyReadStat item) {
+                      final isPeak =
+                          maxSeconds > 0 && item.totalSeconds == maxSeconds;
+                      final barHeight = maxSeconds > 0 && item.totalSeconds > 0
+                          ? math.max(
+                              12.0,
+                              (item.totalSeconds / maxSeconds) * 76,
+                            )
+                          : 6.0;
+                      final weekdayIdx = (item.date.weekday - 1).clamp(0, 6);
+                      final topLabel = item.totalSeconds == 0
+                          ? ''
+                          : (item.totalMinutes > 0
+                                ? '${item.totalMinutes}m'
+                                : '<1m');
 
-                        return Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: <Widget>[
-                              SizedBox(
-                                height: 18,
-                                child: isPeak && topLabel.isNotEmpty
-                                    ? Text(
-                                        topLabel,
-                                        style:
-                                            ReadFlowTypography.tabularFigures(
-                                              TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                                color: colors.accent,
-                                              ),
-                                            ),
-                                      )
-                                    : const SizedBox.shrink(),
+                      return Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            Text(
+                              isPeak && topLabel.isNotEmpty ? topLabel : ' ',
+                              maxLines: 1,
+                              style: ReadFlowTypography.tabularFigures(
+                                TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.accent,
+                                ),
                               ),
-                              const SizedBox(height: 4),
-                              Container(
-                                width: 22,
-                                height: barHeight,
-                                decoration: BoxDecoration(
-                                  color: item.totalSeconds == 0
-                                      ? colors.hairline
-                                      : (isPeak
-                                            ? colors.accent
-                                            : colors.primary),
-                                  borderRadius: const BorderRadius.vertical(
-                                    top: Radius.circular(5),
+                            ),
+                            const SizedBox(height: 4),
+                            SizedBox(
+                              height: 76,
+                              child: Align(
+                                alignment: Alignment.bottomCenter,
+                                child: Container(
+                                  width: 22,
+                                  height: barHeight,
+                                  decoration: BoxDecoration(
+                                    color: item.totalSeconds == 0
+                                        ? colors.hairline
+                                        : (isPeak
+                                              ? colors.accent
+                                              : colors.primary),
+                                    borderRadius: const BorderRadius.vertical(
+                                      top: Radius.circular(5),
+                                    ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 8),
-                              Text(
-                                _zhWeekdays[weekdayIdx],
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: isPeak
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: isPeak
-                                      ? colors.inkPrimary
-                                      : colors.inkSecondary,
-                                ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              _zhWeekdays[weekdayIdx],
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: isPeak
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isPeak
+                                    ? colors.inkPrimary
+                                    : colors.inkSecondary,
                               ),
-                              Text(
-                                _enWeekdays[weekdayIdx],
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  color: colors.inkSecondary,
-                                ),
+                            ),
+                            Text(
+                              _enWeekdays[weekdayIdx],
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: colors.inkSecondary,
                               ),
-                            ],
-                          ),
-                        );
-                      })
-                      .toList(growable: false),
-                ),
+                            ),
+                          ],
+                        ),
+                      );
+                    })
+                    .toList(growable: false),
               ),
           ],
         ),
@@ -723,7 +723,7 @@ class _ReadingFunnelCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
-              '阅读转化漏斗 · SQL',
+              '阅读转化漏斗',
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
@@ -832,7 +832,7 @@ class _DifficultyAnalysisCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
-              '分难度完读率与生词收藏密度 · SQL',
+              '分难度完读率与生词收藏密度',
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,

@@ -1,11 +1,11 @@
 {
-    "name": "xdf_english_learning",
-    "short_name": "xdf_english_learning",
+    "name": "ReadFlow",
+    "short_name": "ReadFlow",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#FAF8F5",
+    "theme_color": "#1E3A5F",
+    "description": "ReadFlow - 离线优先跨平台英语精读学习应用",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

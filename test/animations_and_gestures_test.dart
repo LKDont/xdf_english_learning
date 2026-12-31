@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xdf_english_learning/app/main_shell_page.dart';
 import 'package:xdf_english_learning/app/theme.dart';
 import 'package:xdf_english_learning/core/animations/anim_constants.dart';
 import 'package:xdf_english_learning/core/animations/bounce_button.dart';
@@ -178,6 +179,152 @@ void main() {
           0.0,
         );
         await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.runAsync(db.close);
+      },
+    );
+
+    testWidgets(
+      'preserves MainShellPage and ArticleListPage state, scroll offset, and card opacity during right-swipe dismiss (no list flash)',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        await tester.runAsync(() => SeedLoader.ensureSeeded(db));
+
+        final demoUser = await tester.runAsync(
+          () =>
+              (db.select(
+                    db.users,
+                  )..where((Users tbl) => tbl.id.equals(SeedLoader.demoUserId)))
+                  .getSingle(),
+        );
+        final tokenService = MockTokenService();
+        final token = tokenService.issueToken(
+          userId: demoUser!.id,
+          email: demoUser.email,
+        );
+        final session = AuthSession(user: demoUser, token: token);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              authControllerProvider.overrideWith(
+                () => _StubAuthController(session),
+              ),
+              remoteDataSourceProvider.overrideWith(
+                (Ref ref) => MockRemoteDataSource(
+                  tokenService: tokenService,
+                  isOffline: () => ref.read(connectivityProvider),
+                  latency: Duration.zero,
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildReadFlowTheme(ReadFlowThemeMode.light),
+              home: const MainShellPage(),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 120)),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 900));
+
+        // 记录首页 ArticleListPage 的原始 State 实例，验证整个拖拽与返回周期内绝不卸载重建
+        final originalListState = tester.state(find.byType(ArticleListPage));
+        final listViewFinder = find.byKey(const Key('article_list_view'));
+        expect(listViewFinder, findsOneWidget);
+
+        // 先向下滚动一定距离，确认拖拽返回后列表滚动位置不被重置
+        await tester.drag(listViewFinder, const Offset(0, -120));
+        await tester.pump(const Duration(milliseconds: 120));
+        final listViewBefore = tester.widget<ListView>(listViewFinder);
+        final scrollOffsetBefore = listViewBefore.controller!.offset;
+        expect(scrollOffsetBefore, greaterThan(40));
+
+        // 点击当前可见文章卡片进入阅读页
+        final targetCard = find.byKey(const Key('article_card_art-01'));
+        expect(targetCard, findsOneWidget);
+        await tester.tap(targetCard);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 420));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 120)),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(ArticleReaderPage), findsOneWidget);
+
+        // 开始右滑拖拽（跨越 SecondaryRouteParallax 的 t > 0 边界）并拖拽超过 30% 松手返回
+        final size = tester.getSize(find.byType(ArticleReaderPage));
+        final dismissDistance = size.width * 0.52;
+        final dismissGesture = await tester.startGesture(
+          Offset(40, size.height * 0.5),
+        );
+        for (var step = 0; step < 6; step++) {
+          await dismissGesture.moveBy(Offset(dismissDistance / 6, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+
+        // 拖拽进行中：视差进度 > 0，且底层 ArticleListPage State 保持同一实例、滚动位置未重置
+        expect(
+          InteractiveArticleRoute.interactiveParallaxListenable.value,
+          greaterThan(0.0),
+        );
+        expect(
+          identical(
+            tester.state(find.byType(ArticleListPage)),
+            originalListState,
+          ),
+          isTrue,
+        );
+        expect(
+          tester.widget<ListView>(listViewFinder).controller!.offset,
+          closeTo(scrollOffsetBefore, 0.5),
+        );
+
+        // 松手完成离场动画（跨越 SecondaryRouteParallax 的 t -> 0 边界）
+        await dismissGesture.up();
+        for (var i = 0; i < 15; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pump();
+
+        // 返回完成后：ArticleListPage 仍为同一 State 实例、滚动位置保持不变、卡片不重播淡入闪屏
+        expect(find.byType(ArticleReaderPage), findsNothing);
+        expect(
+          InteractiveArticleRoute.interactiveParallaxListenable.value,
+          0.0,
+        );
+        expect(
+          identical(
+            tester.state(find.byType(ArticleListPage)),
+            originalListState,
+          ),
+          isTrue,
+        );
+        expect(
+          tester.widget<ListView>(listViewFinder).controller!.offset,
+          closeTo(scrollOffsetBefore, 0.5),
+        );
+        // 所有可见 StaggerItem 均保持完全不透明（不出现 opacity == 0 的重新入场闪烁）
+        for (final opacity in tester.widgetList<Opacity>(
+          find.descendant(
+            of: listViewFinder,
+            matching: find.byType(Opacity),
+          ),
+        )) {
+          expect(opacity.opacity, closeTo(1.0, 0.001));
+        }
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 500));

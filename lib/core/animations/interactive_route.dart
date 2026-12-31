@@ -148,6 +148,10 @@ class ArticleTitleHero extends StatelessWidget {
 /// 底层页面视差容器：仅在 `InteractiveArticleRoute` 跟手右滑拖拽期间，
 /// 随手势进度对底层页面做 `0.96 ↔ 1.0` 合成层微缩放视差；
 /// 进入/返回搜索、生词详情等普通 `MaterialPageRoute` 页面时保持 `scale = 1.0`，避免突兀放大感。
+///
+/// 始终保持 `RepaintBoundary -> Transform.scale -> child` 固定 Widget 树结构，
+/// 防止拖拽开始/结束跨越阈值时卸载重建底层 `MainShellPage` 与 `ArticleListPage`
+/// （避免首页列表闪屏、滚动位置丢失及入场 Stagger 动效重播）。
 class SecondaryRouteParallax extends StatelessWidget {
   const SecondaryRouteParallax({super.key, required this.child});
 
@@ -160,14 +164,13 @@ class SecondaryRouteParallax extends StatelessWidget {
       child: child,
       builder: (BuildContext context, double rawT, Widget? builtChild) {
         final t = rawT.clamp(0.0, 1.0);
-        if (t <= 0.0001) {
-          return builtChild!;
-        }
-        final scale = lerpDouble(
-          1.0,
-          AnimConstants.underlyingParallaxMinScale,
-          t,
-        )!;
+        final scale = t <= 0.0001
+            ? 1.0
+            : lerpDouble(
+                1.0,
+                AnimConstants.underlyingParallaxMinScale,
+                t,
+              )!;
         return RepaintBoundary(
           child: Transform.scale(
             scale: scale,
@@ -256,7 +259,20 @@ class InteractiveArticleRoute<T> extends PageRoute<T> {
       _interactiveParallaxProgress.value = 0.0;
       return;
     }
-    _interactiveParallaxProgress.value = ctrl.value.clamp(0.0, 1.0);
+    final rawValue = ctrl.value.clamp(0.0, 1.0);
+    if (_isDismissing) {
+      final dismissProgress = _dismissStartValue <= 0.0001
+          ? 1.0
+          : (1.0 - (rawValue / _dismissStartValue)).clamp(0.0, 1.0);
+      final eased = Curves.easeOutCubic.transform(dismissProgress);
+      _interactiveParallaxProgress.value = lerpDouble(
+        _dismissStartValue,
+        0.0,
+        eased,
+      )!;
+      return;
+    }
+    _interactiveParallaxProgress.value = rawValue;
   }
 
   void _activateParallax() {

@@ -166,11 +166,7 @@ class SecondaryRouteParallax extends StatelessWidget {
         final t = rawT.clamp(0.0, 1.0);
         final scale = t <= 0.0001
             ? 1.0
-            : lerpDouble(
-                1.0,
-                AnimConstants.underlyingParallaxMinScale,
-                t,
-              )!;
+            : lerpDouble(1.0, AnimConstants.underlyingParallaxMinScale, t)!;
         return RepaintBoundary(
           child: Transform.scale(
             scale: scale,

@@ -318,10 +318,7 @@ void main() {
         );
         // 所有可见 StaggerItem 均保持完全不透明（不出现 opacity == 0 的重新入场闪烁）
         for (final opacity in tester.widgetList<Opacity>(
-          find.descendant(
-            of: listViewFinder,
-            matching: find.byType(Opacity),
-          ),
+          find.descendant(of: listViewFinder, matching: find.byType(Opacity)),
         )) {
           expect(opacity.opacity, closeTo(1.0, 0.001));
         }

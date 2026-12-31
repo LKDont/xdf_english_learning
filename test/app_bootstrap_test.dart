@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xdf_english_learning/app/app.dart';
+import 'package:xdf_english_learning/app/desktop_web_frame.dart';
 import 'package:xdf_english_learning/app/theme.dart';
 import 'package:xdf_english_learning/core/animations/anim_constants.dart';
 import 'package:xdf_english_learning/features/auth/auth_providers.dart';
@@ -182,5 +183,57 @@ void main() {
       );
       expect(AnimConstants.shimmerPeriod, const Duration(milliseconds: 1400));
     });
+
+    testWidgets(
+      'constrains desktop web viewport width to 430px and stays full-width on mobile viewports',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authControllerProvider.overrideWith(
+                _StubUnauthenticatedController.new,
+              ),
+            ],
+            child: const ReadFlowApp(enableDesktopWebFrame: true),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final frameFinder = find.byKey(
+          DesktopWebViewportFrame.viewportContainerKey,
+        );
+        expect(frameFinder, findsOneWidget);
+        expect(
+          tester.getSize(frameFinder).width,
+          DesktopWebViewportFrame.defaultMaxWidth,
+        );
+        expect(
+          tester.getTopLeft(frameFinder).dx,
+          (1280 - DesktopWebViewportFrame.defaultMaxWidth) / 2,
+        );
+
+        final scaffoldContext = tester.element(find.byType(Scaffold));
+        expect(
+          MediaQuery.sizeOf(scaffoldContext).width,
+          DesktopWebViewportFrame.defaultMaxWidth,
+        );
+
+        // 缩小窗口至移动端宽度后自动铺满且不卸载页面
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+
+        expect(tester.getSize(frameFinder).width, 390.0);
+        expect(tester.getTopLeft(frameFinder).dx, 0.0);
+        final narrowContext = tester.element(find.byType(Scaffold));
+        expect(MediaQuery.sizeOf(narrowContext).width, 390.0);
+      },
+    );
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,14 +10,20 @@ import '../core/mock/connectivity_service.dart';
 import '../features/auth/auth_providers.dart';
 import '../features/auth/login_page.dart';
 import '../features/auth/widgets/readflow_brand_logo.dart';
+import 'desktop_web_frame.dart';
 import 'main_shell_page.dart';
 import 'theme.dart';
 
 /// ReadFlow 应用根组件：接入冷启动鉴权恢复、全局前后台会话埋点、断网恢复补报与主导航路由切换。
 class ReadFlowApp extends ConsumerStatefulWidget {
-  const ReadFlowApp({super.key, this.themeMode = ReadFlowThemeMode.light});
+  const ReadFlowApp({
+    super.key,
+    this.themeMode = ReadFlowThemeMode.light,
+    this.enableDesktopWebFrame = kIsWeb,
+  });
 
   final ReadFlowThemeMode themeMode;
+  final bool enableDesktopWebFrame;
 
   @override
   ConsumerState<ReadFlowApp> createState() => _ReadFlowAppState();
@@ -126,6 +133,15 @@ class _ReadFlowAppState extends ConsumerState<ReadFlowApp> {
       title: 'ReadFlow',
       debugShowCheckedModeBanner: false,
       theme: buildReadFlowTheme(widget.themeMode),
+      builder: (BuildContext context, Widget? child) {
+        if (child == null) {
+          return const SizedBox.shrink();
+        }
+        return DesktopWebViewportFrame(
+          enabled: widget.enableDesktopWebFrame,
+          child: child,
+        );
+      },
       home: home,
     );
   }

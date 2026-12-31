@@ -32,6 +32,66 @@
       }
     },
     {
+      "name": "Flutter H5 (Chrome 浏览器 - Debug)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "flutterMode": "debug",
+      "toolArgs": [
+        "--web-hostname=localhost",
+        "--web-port=8080"
+      ],
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Flutter H5 (Edge 浏览器 - Debug)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "edge",
+      "flutterMode": "debug",
+      "toolArgs": [
+        "--web-hostname=localhost",
+        "--web-port=8080"
+      ],
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Flutter H5 (Chrome 浏览器 - Release)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "flutterMode": "release",
+      "toolArgs": [
+        "--web-hostname=localhost",
+        "--web-port=8080"
+      ],
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
+      "name": "Flutter H5 (Web Server 本地服务 - 局域网/任意浏览器)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "web-server",
+      "flutterMode": "debug",
+      "toolArgs": [
+        "--web-hostname=0.0.0.0",
+        "--web-port=8080"
+      ],
+      "env": {
+        "FLUTTER_STORAGE_BASE_URL": "https://storage.googleapis.com"
+      }
+    },
+    {
       "name": "Flutter (当前选中设备 - Attach 附加调试)",
       "request": "attach",
       "type": "dart",
